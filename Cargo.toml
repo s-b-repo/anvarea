@@ -1,6 +1,6 @@
 [package]
 name = "anvarea"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Bounded-memory 160,000-pattern multi-language static & security audit framework with CLI, SARIF, MCP server, and modernized GUI"
 license = "MIT"

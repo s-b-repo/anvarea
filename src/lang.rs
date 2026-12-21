@@ -119,6 +119,60 @@ pub fn classify_file(rel_path: &str) -> Vec<LangGroup> {
     }
 }
 
+/// Computes per-line comment flags including multi-line block comments (`/* ... */`, `<!-- ... -->`, `{- ... -}`).
+pub fn compute_comment_flags(lines: &[&str], primary_lang: LangGroup) -> Vec<bool> {
+    let mut flags = Vec::with_capacity(lines.len());
+    let mut in_block = false;
+    let (block_open, block_close) = match primary_lang {
+        LangGroup::Markup | LangGroup::Vue | LangGroup::Svelte | LangGroup::Astro => {
+            (Some("<!--"), Some("-->"))
+        }
+        LangGroup::Haskell => (Some("{-"), Some("-}")),
+        LangGroup::OCaml => (Some("(*"), Some("*)")),
+        LangGroup::Python
+        | LangGroup::Ruby
+        | LangGroup::Shell
+        | LangGroup::Perl
+        | LangGroup::Elixir
+        | LangGroup::R
+        | LangGroup::Julia
+        | LangGroup::Nim
+        | LangGroup::GdScript
+        | LangGroup::Iac
+        | LangGroup::Config
+        | LangGroup::I18n
+        | LangGroup::Docs
+        | LangGroup::Erlang
+        | LangGroup::Clojure
+        | LangGroup::Lua => (None, None),
+        _ => (Some("/*"), Some("*/")),
+    };
+
+    for &line in lines {
+        let trimmed = line.trim();
+        if in_block {
+            flags.push(true);
+            if let Some(close) = block_close {
+                if trimmed.contains(close) {
+                    in_block = false;
+                }
+            }
+            continue;
+        }
+        if let (Some(open), Some(close)) = (block_open, block_close) {
+            if let Some(rest) = trimmed.strip_prefix(open) {
+                flags.push(true);
+                if !rest.contains(close) {
+                    in_block = true;
+                }
+                continue;
+            }
+        }
+        flags.push(is_comment_line(trimmed, primary_lang));
+    }
+    flags
+}
+
 /// Fast single-line comment detector used to prevent CodeOnly rules from firing on pure comments.
 pub fn is_comment_line(trimmed: &str, primary_lang: LangGroup) -> bool {
     if trimmed.is_empty() {

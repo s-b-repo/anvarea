@@ -1,4 +1,4 @@
-use crate::lang::{classify_file, discover_files, is_comment_line};
+use crate::lang::{classify_file, compute_comment_flags, discover_files};
 use crate::model::{
     Category, CategoryStats, IndexKind, LangGroup, LineScope, MatchSample, Rule, ScanConfig,
     ScanMeta, ScanReport, Severity, Tier, TriggeredRule,
@@ -201,7 +201,7 @@ impl AuditEngine {
         config: &ScanConfig,
     ) -> Vec<TriggeredRule> {
         let mut state = ScanState::new(self.rules.len(), config.regex_cache_limit);
-        let _ = self.scan_buffer(virtual_path, content, config, &mut state);
+        let _matched_count = self.scan_buffer(virtual_path, content, config, &mut state);
 
         let mut triggered = Vec::new();
         for (idx, &count) in state.rule_hit_counts.iter().enumerate() {
@@ -295,10 +295,7 @@ impl AuditEngine {
             let (file_lines, file_lower_lines, comment_flags) = file_lines_opt.get_or_insert_with(|| {
                 let raw_lines: Vec<&str> = content.lines().collect();
                 let low_lines: Vec<&str> = lower_content.lines().collect();
-                let flags: Vec<bool> = raw_lines
-                    .iter()
-                    .map(|l| is_comment_line(l.trim_start(), primary_lang))
-                    .collect();
+                let flags = compute_comment_flags(&raw_lines, primary_lang);
                 (raw_lines, low_lines, flags)
             });
 
@@ -495,6 +492,59 @@ impl AuditEngine {
     }
 }
 
+/// Applies post-scan category and tier filters while keeping all summary counters synchronized.
+pub fn filter_scan_report(
+    report: &mut ScanReport,
+    cat_filter: Option<Category>,
+    tier_filter: crate::model::TierFilter,
+) {
+    if cat_filter.is_none() && tier_filter == crate::model::TierFilter::All {
+        return;
+    }
+    report.triggered_rules.retain(|r| {
+        cat_filter.is_none_or(|c| r.category == c)
+            && match tier_filter {
+                crate::model::TierFilter::All => true,
+                crate::model::TierFilter::Core => r.tier == Tier::Core,
+                crate::model::TierFilter::Expanded => r.tier == Tier::Expanded,
+            }
+    });
+    report.triggered_rules_count = report.triggered_rules.len();
+    report.total_matches = report.triggered_rules.iter().map(|r| r.count).sum();
+
+    for v in report.severity_counts.values_mut() {
+        *v = 0;
+    }
+    for st in report.category_stats.values_mut() {
+        st.rules_triggered = 0;
+        st.core_triggered = 0;
+        st.expanded_triggered = 0;
+        st.total_matches = 0;
+        st.core_matches = 0;
+        st.expanded_matches = 0;
+    }
+    for r in &report.triggered_rules {
+        *report
+            .severity_counts
+            .entry(r.severity.as_str().to_string())
+            .or_insert(0) += r.count;
+        if let Some(st) = report.category_stats.get_mut(r.category.as_str()) {
+            st.rules_triggered += 1;
+            st.total_matches += r.count;
+            match r.tier {
+                Tier::Core => {
+                    st.core_triggered += 1;
+                    st.core_matches += r.count;
+                }
+                Tier::Expanded => {
+                    st.expanded_triggered += 1;
+                    st.expanded_matches += r.count;
+                }
+            }
+        }
+    }
+}
+
 fn extract_word_tokens(lower: &str) -> FxHashSet<&str> {
     let mut set = FxHashSet::default();
     let bytes = lower.as_bytes();
@@ -570,11 +620,11 @@ mod tests {
         let engine = AuditEngine::new(built.rules);
         let cfg = ScanConfig::default();
 
-        // Comment containing `as any` should NOT trigger CodeOnly LOG-CORE-016,
-        // while `// eslint-disable-next-line` MUST still trigger AllLines SUP-CORE-012.
+        // Both single-line and multi-line block comments containing `as any` should NOT
+        // trigger CodeOnly LOG-CORE-016, while `// eslint-disable-next-line` MUST trigger AllLines.
         let hits = engine.scan_text(
             "src/sample.ts",
-            "// avoid casting as any here\n// eslint-disable-next-line\nconst x = 1;\n",
+            "/*\n avoid casting as any inside block comment\n*/\n// avoid casting as any here\n// eslint-disable-next-line\nconst x = 1;\n",
             &cfg,
         );
         assert!(!hits.iter().any(|h| h.id == "LOG-CORE-016"));

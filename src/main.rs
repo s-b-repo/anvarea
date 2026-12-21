@@ -1,8 +1,9 @@
 use anvarea::{
-    build_rules, export_rules_ndjson, format_compact, format_markdown, format_pretty, format_sarif,
-    format_security_audit_markdown, format_security_audit_pretty, run_security_audit, serve_gui,
-    should_use_color, AuditEngine, BuildOptions, Category, GuiOptions, LangGroup, McpServer,
-    OutputFormat, ScanConfig, Severity, Tier, TierFilter,
+    build_rules_checked, export_rules_ndjson, format_compact, format_markdown, format_pretty,
+    format_sarif, format_security_audit_markdown, format_security_audit_pretty,
+    format_security_audit_sarif, run_security_audit, serve_gui, should_use_color, AuditEngine,
+    BuildOptions, Category, GuiOptions, LangGroup, McpServer, OutputFormat, ScanConfig, Severity,
+    Tier, TierFilter,
 };
 use std::collections::BTreeMap;
 use std::env;
@@ -27,6 +28,7 @@ COMMANDS:
   search <QUERY>            Search across all 160,000 rules by keyword/category/language
   mcp                       Start native Model Context Protocol (MCP) JSON-RPC stdio server
   gui [PATH]                Launch modernized interactive web GUI (default: 127.0.0.1:8765)
+  init [PATH]               Create starter .anvareaignore and print CI / MCP quickstart
   validate                  Compile all 160,000 linear-time regex rules to verify validity
   export <OUT.ndjson>       Stream all generated rules to NDJSON
   stats                     Print rule distribution by category, severity, and language
@@ -258,9 +260,39 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if command == "init" {
+        let dir = positional
+            .first()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let ignore_path = dir.join(".anvareaignore");
+        if ignore_path.exists() {
+            println!(".anvareaignore already exists at {}", ignore_path.display());
+        } else {
+            let starter = "# Anvarea ignore patterns (one path/folder substring per line)\nnode_modules/\ntarget/\ndist/\nbuild/\ncoverage/\nvendor/\n";
+            if let Err(err) = fs::write(&ignore_path, starter) {
+                eprintln!("Failed to create {}: {err}", ignore_path.display());
+                return ExitCode::FAILURE;
+            }
+            println!("Created {}", ignore_path.display());
+        }
+        println!("\nNext steps:");
+        println!("  1. Full audit:      anvarea scan {}", dir.display());
+        println!("  2. Security audit:  anvarea security-audit {} --format sarif --out security.sarif", dir.display());
+        println!("  3. Launch GUI:      anvarea gui {}", dir.display());
+        println!("  4. MCP config:      {{\"mcpServers\":{{\"anvarea\":{{\"command\":\"anvarea\",\"args\":[\"mcp\"]}}}}}}");
+        return ExitCode::SUCCESS;
+    }
+
     // MCP stdio transport must keep stdout strictly JSON-RPC (no banner text).
     if command == "mcp" {
-        let built = build_rules(&build_opts);
+        let built = match build_rules_checked(&build_opts) {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!("anvarea mcp failed to load rules: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
         let server = McpServer::new(AuditEngine::new(built.rules));
         if let Err(err) = server.run_stdio() {
             eprintln!("anvarea mcp error: {err}");
@@ -270,7 +302,13 @@ fn main() -> ExitCode {
     }
 
     let build_start = Instant::now();
-    let built = build_rules(&build_opts);
+    let built = match build_rules_checked(&build_opts) {
+        Ok(b) => b,
+        Err(err) => {
+            eprintln!("Failed to load rules: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let build_ms = build_start.elapsed().as_millis();
     let quiet_stdout = matches!(
         format,
@@ -469,6 +507,9 @@ fn main() -> ExitCode {
                 OutputFormat::Json => {
                     serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
                 }
+                OutputFormat::Sarif => {
+                    format_security_audit_sarif(&report).unwrap_or_else(|_| "{}".to_string())
+                }
                 OutputFormat::Markdown => format_security_audit_markdown(&report),
                 _ => format_security_audit_pretty(&report, color),
             };
@@ -487,6 +528,14 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string());
                 if let Err(err) = write_output_file(&p, &json_str) {
                     eprintln!("Failed to write --json {}: {err}", p.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+            if let Some(p) = sarif_out {
+                let sarif_str =
+                    format_security_audit_sarif(&report).unwrap_or_else(|_| "{}".to_string());
+                if let Err(err) = write_output_file(&p, &sarif_str) {
+                    eprintln!("Failed to write --sarif {}: {err}", p.display());
                     return ExitCode::FAILURE;
                 }
             }

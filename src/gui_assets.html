@@ -26,6 +26,25 @@
     --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, monospace;
   }
+  body.light {
+    --bg: #f8fafc;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-input: #f1f5f9;
+    --border: rgba(15, 23, 42, 0.12);
+    --border-hover: rgba(15, 23, 42, 0.25);
+    --text: #0f172a;
+    --text-muted: #475569;
+    --accent: #4f46e5;
+    --accent-soft: rgba(79, 70, 229, 0.12);
+  }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; box-shadow: 0 0 8px var(--ok); }
+  .rule-link { cursor: pointer; text-decoration: underline dotted rgba(129, 140, 248, 0.6); color: inherit; background: none; border: none; padding: 0; font: inherit; font-weight: 700; }
+  .rule-link:hover { color: #818cf8; }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72); display: none; place-items: center; z-index: 100; padding: 20px; }
+  .modal-backdrop.open { display: grid; }
+  .modal { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; max-width: 680px; width: 100%; padding: 20px 22px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 12px; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); height: 100%; }
   body { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
@@ -177,10 +196,12 @@
     <button class="nav-btn" data-view="mcp">MCP Integration</button>
 
     <div class="sidebar-footer">
+      <div><span class="status-dot" id="health-dot"></span><strong>Engine Ready</strong></div>
       <div><strong>Engine:</strong> Rust O(n) DFA</div>
       <div><strong>Prefilter:</strong> Dual-Literal SIMD</div>
       <div><strong>Categories:</strong> 8 x 20,000</div>
       <div><strong>Languages:</strong> 44 Groups</div>
+      <button class="btn-ghost" id="btn-theme" style="width:100%;margin-top:8px">Toggle Light / Dark</button>
     </div>
   </aside>
 
@@ -238,6 +259,12 @@
           </label>
           <button class="btn" id="btn-scan">Run Scan</button>
         </div>
+        <div class="toolbar" style="margin-top:10px;margin-bottom:0">
+          <input id="scan-exclude" type="text" placeholder="Exclude paths (comma-separated, e.g. fixtures,generated)" style="flex:1;min-width:220px" />
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer">
+            <input id="scan-nogit" type="checkbox" /> Walk filesystem directly (--no-git)
+          </label>
+        </div>
         <div id="scan-status" class="muted" style="margin-top:10px"></div>
       </div>
 
@@ -259,6 +286,11 @@
             <h3 style="margin:0 0 10px;font-size:14px">Category Breakdown</h3>
             <div id="chart-cat"></div>
           </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 10px;font-size:14px">Top Scanned Languages &amp; Match Density</h3>
+          <div id="chart-lang"></div>
         </div>
 
         <div class="card">
@@ -284,6 +316,7 @@
         </div>
         <div class="toolbar" style="margin:0">
           <button class="btn-ghost" id="btn-sec-json" disabled>Export JSON</button>
+          <button class="btn-ghost" id="btn-sec-sarif" disabled>Export SARIF</button>
           <button class="btn-ghost" id="btn-sec-md" disabled>Export Markdown</button>
         </div>
       </div>
@@ -454,6 +487,16 @@ fn process_payment(path: &str) {
     </section>
   </main>
 
+  <div class="modal-backdrop" id="rule-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <strong id="rm-title" style="font-size:16px">Rule Inspector</strong>
+        <button class="btn-ghost" id="rm-close">Close</button>
+      </div>
+      <div id="rm-body"></div>
+    </div>
+  </div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 let lastReport = null;
@@ -474,12 +517,57 @@ document.querySelectorAll('.nav-btn').forEach(btn => {
   });
 });
 
+// Theme toggle
+if (localStorage.getItem('anvarea-theme') === 'light') document.body.classList.add('light');
+$('btn-theme').addEventListener('click', () => {
+  document.body.classList.toggle('light');
+  localStorage.setItem('anvarea-theme', document.body.classList.contains('light') ? 'light' : 'dark');
+});
+
+// Rule Inspector Modal
+async function openRuleModal(id) {
+  $('rm-title').textContent = id;
+  $('rm-body').innerHTML = '<div class="muted">Loading rule details...</div>';
+  $('rule-modal').classList.add('open');
+  try {
+    const res = await fetch('/api/rule/' + encodeURIComponent(id));
+    const r = await res.json();
+    if (!res.ok) throw new Error(r.error || 'Not found');
+    $('rm-body').innerHTML = `
+      <div class="finding-head" style="margin-bottom:10px">
+        <span class="badge sev-${esc(r.severity)}">${esc(r.severity)}</span>
+        <span class="tag">${esc(r.category)}</span>
+        <span class="tag">${esc(r.lang_group)}</span>
+        <span class="tag">${esc(r.tier)}</span>
+        <span class="tag">${esc(r.scope)}</span>
+      </div>
+      <div class="finding-msg">${esc(r.message)}</div>
+      <div class="muted" style="margin:8px 0 4px">Linear-Time Regex Pattern</div>
+      <div class="code-block">/${esc(r.pattern)}/${r.case_insensitive ? 'i' : ''}</div>
+      <div class="muted" style="margin:10px 0 4px">Prefilter Keys</div>
+      <div class="sample">index (${esc(r.index_kind)}): ${esc(r.index_key)} | must_contain: ${esc(r.must_contain || '(none)')}</div>
+    `;
+  } catch (err) {
+    $('rm-body').innerHTML = '<div class="muted">Could not load rule: ' + esc(err.message) + '</div>';
+  }
+}
+$('rm-close').addEventListener('click', () => $('rule-modal').classList.remove('open'));
+$('rule-modal').addEventListener('click', e => { if (e.target === $('rule-modal')) $('rule-modal').classList.remove('open'); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') $('rule-modal').classList.remove('open');
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if ($('view-playground').classList.contains('active')) runPlayground();
+    else if ($('view-scanner').classList.contains('active')) $('btn-scan').click();
+    else if ($('view-security').classList.contains('active')) $('btn-sec-run').click();
+  }
+});
+
 // Load initial stats
 fetch('/api/stats').then(r => r.json()).then(d => {
   $('meta-badge').textContent = `v${d.version} · ${d.total_rules.toLocaleString()} rules`;
   if (!$('scan-path').value && d.default_path) $('scan-path').value = d.default_path;
   if (!$('sec-path').value && d.default_path) $('sec-path').value = d.default_path;
-}).catch(() => {});
+}).catch(() => { $('health-dot').style.background = 'var(--crit)'; });
 
 // Repository Scan
 $('btn-scan').addEventListener('click', async () => {
@@ -487,6 +575,7 @@ $('btn-scan').addEventListener('click', async () => {
   btn.disabled = true;
   $('scan-status').textContent = 'Scanning repository with bounded-memory Rust engine...';
   try {
+    const excludeList = $('scan-exclude').value.split(',').map(s => s.trim()).filter(Boolean);
     const res = await fetch('/api/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -496,6 +585,8 @@ $('btn-scan').addEventListener('click', async () => {
         tier: $('scan-tier').value || 'all',
         min_severity: $('scan-sev').value || 'info',
         lang: $('scan-lang').value.trim() || null,
+        exclude: excludeList.length ? excludeList : null,
+        no_git: $('scan-nogit').checked,
       })
     });
     const data = await res.json();
@@ -536,6 +627,14 @@ function renderReport(r) {
     return `<div class="bar-row"><span class="tag">${esc(k)}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div><strong style="text-align:right">${st.total_matches.toLocaleString()}</strong></div>`;
   }).join('');
 
+  const langEntries = Object.entries(r.lang_file_counts || {}).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const maxLang = Math.max(1, ...langEntries.map(([, c]) => c));
+  $('chart-lang').innerHTML = langEntries.map(([lg, files]) => {
+    const hits = (r.lang_match_counts && r.lang_match_counts[lg]) || 0;
+    const pct = Math.round((files / maxLang) * 100);
+    return `<div class="bar-row"><span class="tag">${esc(lg)} (${files}f)</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:#22d3ee"></div></div><strong style="text-align:right">${hits.toLocaleString()}</strong></div>`;
+  }).join('') || '<div class="muted">No files scanned.</div>';
+
   renderFindingsList();
 }
 
@@ -562,7 +661,7 @@ function renderFindingCard(r) {
   return `<div class="finding">
     <div class="finding-head">
       <span class="badge sev-${esc(r.severity)}">${esc(r.severity)}</span>
-      <strong>${esc(r.id)}</strong>
+      <button class="rule-link" onclick="openRuleModal('${esc(r.id)}')">${esc(r.id)}</button>
       <span class="tag">${esc(r.category)}</span>
       <span class="tag">${esc(r.lang_group)}</span>
       <span class="tag">${esc(r.tier)}</span>
@@ -648,7 +747,7 @@ async function searchRules() {
   $('rule-list').innerHTML = data.rules.map(r => `<div class="finding">
     <div class="finding-head">
       <span class="badge sev-${esc(r.severity)}">${esc(r.severity)}</span>
-      <strong>${esc(r.id)}</strong>
+      <button class="rule-link" onclick="openRuleModal('${esc(r.id)}')">${esc(r.id)}</button>
       <span class="tag">${esc(r.category)}</span>
       <span class="tag">${esc(r.lang_group)}</span>
       <span class="tag">${esc(r.tier)}</span>
@@ -731,6 +830,7 @@ $('btn-sec-run').addEventListener('click', async () => {
 
     $('sec-status').textContent = `Security audit completed in ${d.elapsed_ms}ms (${d.scanned_files} files).`;
     $('btn-sec-json').disabled = false;
+    $('btn-sec-sarif').disabled = false;
     $('btn-sec-md').disabled = false;
   } catch (err) {
     $('sec-status').textContent = 'Error: ' + err.message;
@@ -741,6 +841,11 @@ $('btn-sec-run').addEventListener('click', async () => {
 
 $('btn-sec-json').addEventListener('click', () => {
   if (lastSecReport) downloadBlob(JSON.stringify(lastSecReport, null, 2), 'anvarea-security-audit.json', 'application/json');
+});
+$('btn-sec-sarif').addEventListener('click', async () => {
+  if (!lastSecReport) return;
+  const res = await fetch('/api/export/security-sarif', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(lastSecReport) });
+  downloadBlob(await res.text(), 'anvarea-security-audit.sarif', 'application/sarif+json');
 });
 $('btn-sec-md').addEventListener('click', async () => {
   if (!lastSecReport) return;

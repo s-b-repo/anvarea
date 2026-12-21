@@ -7,9 +7,9 @@ pub mod output;
 pub mod rules;
 pub mod security_audit;
 
-pub use engine::{AuditEngine, ValidationSummary};
+pub use engine::{filter_scan_report, AuditEngine, ValidationSummary};
 pub use gui::{serve_gui, GuiOptions};
-pub use lang::{classify_file, discover_files, is_comment_line};
+pub use lang::{classify_file, compute_comment_flags, discover_files, is_comment_line};
 pub use mcp::McpServer;
 pub use model::{
     Category, CategoryStats, IndexKind, LangGroup, LineScope, MatchSample, Rule, ScanConfig,
@@ -21,10 +21,10 @@ pub use output::{
     OutputFormat,
 };
 pub use rules::{
-    build_rules, export_rules_ndjson, load_custom_rules_ndjson, BuildOptions, BuiltRules, RulePack,
-    RuleSpec,
+    build_rules, build_rules_checked, export_rules_ndjson, load_custom_rules_ndjson, BuildOptions,
+    BuiltRules, RulePack, RuleSpec,
 };
 pub use security_audit::{
-    format_security_audit_markdown, format_security_audit_pretty, run_security_audit,
-    CweBreakdownEntry, SecurityAuditReport, SecurityPostureFinding,
+    format_security_audit_markdown, format_security_audit_pretty, format_security_audit_sarif,
+    run_security_audit, CweBreakdownEntry, SecurityAuditReport, SecurityPostureFinding,
 };

@@ -1,8 +1,9 @@
-use crate::engine::AuditEngine;
+use crate::engine::{filter_scan_report, AuditEngine};
 use crate::model::{Category, LangGroup, ScanConfig, ScanReport, Severity, Tier, TierFilter};
 use crate::output::{format_markdown, format_sarif};
 use crate::security_audit::{
-    format_security_audit_markdown, run_security_audit, SecurityAuditReport,
+    format_security_audit_markdown, format_security_audit_sarif, run_security_audit,
+    SecurityAuditReport,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -11,10 +12,13 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 const GUI_HTML: &str = include_str!("gui_assets.html");
+const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 
 pub struct GuiOptions {
     pub host: String,
@@ -35,6 +39,8 @@ struct ScanDirRequest {
     #[serde(default)]
     lang: Option<String>,
     #[serde(default)]
+    exclude: Option<Vec<String>>,
+    #[serde(default)]
     max_samples: Option<usize>,
     #[serde(default)]
     no_git: Option<bool>,
@@ -52,6 +58,13 @@ struct ScanSnippetRequest {
     min_severity: Option<String>,
 }
 
+struct ActiveGuard(Arc<AtomicUsize>);
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub fn serve_gui(engine: AuditEngine, opts: GuiOptions) -> io::Result<()> {
     let addr = format!("{}:{}", opts.host, opts.port);
     let listener = TcpListener::bind(&addr)?;
@@ -67,13 +80,35 @@ pub fn serve_gui(engine: AuditEngine, opts: GuiOptions) -> io::Result<()> {
 
     let shared_engine = Arc::new(engine);
     let default_path = Arc::new(opts.default_path.display().to_string());
+    let active = Arc::new(AtomicUsize::new(0));
 
     for stream_res in listener.incoming() {
-        let Ok(stream) = stream_res else { continue };
+        let Ok(mut stream) = stream_res else {
+            continue;
+        };
+        if active.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNECTIONS {
+            let _ = write_json(
+                &mut stream,
+                503,
+                &json!({ "error": "Server busy, try again shortly" }),
+            );
+            continue;
+        }
+        active.fetch_add(1, Ordering::Relaxed);
+        let guard = ActiveGuard(Arc::clone(&active));
         let eng = Arc::clone(&shared_engine);
         let def_path = Arc::clone(&default_path);
         thread::spawn(move || {
-            let _ = handle_connection(stream, &eng, &def_path);
+            let _guard = guard;
+            if let Err(err) = handle_connection(stream, &eng, &def_path) {
+                if err.kind() != io::ErrorKind::BrokenPipe
+                    && err.kind() != io::ErrorKind::ConnectionReset
+                    && err.kind() != io::ErrorKind::WouldBlock
+                    && err.kind() != io::ErrorKind::TimedOut
+                {
+                    eprintln!("anvarea gui connection error: {err}");
+                }
+            }
         });
     }
     Ok(())
@@ -81,18 +116,21 @@ pub fn serve_gui(engine: AuditEngine, opts: GuiOptions) -> io::Result<()> {
 
 fn try_open_browser(url: &str) {
     #[cfg(target_os = "linux")]
-    let _ = Command::new("xdg-open").arg(url).spawn();
+    let _child = Command::new("xdg-open").arg(url).spawn();
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(url).spawn();
+    let _child = Command::new("open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let _ = Command::new("cmd").args(["/C", "start", url]).spawn();
+    let _child = Command::new("cmd").args(["/C", "start", url]).spawn();
 }
 
-fn handle_connection(
+pub fn handle_connection(
     mut stream: TcpStream,
     engine: &AuditEngine,
     default_path: &str,
 ) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
@@ -113,7 +151,7 @@ fn handle_connection(
         }
         if let Some((k, v)) = header.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0).min(4 * 1024 * 1024);
+                content_length = v.trim().parse().unwrap_or(0).min(8 * 1024 * 1024);
             }
         }
     }
@@ -129,6 +167,9 @@ fn handle_connection(
         .unwrap_or((raw_target, None));
 
     match (method, path) {
+        ("HEAD", "/") | ("HEAD", "/index.html") => {
+            write_response(&mut stream, 200, "text/html; charset=utf-8", b"")
+        }
         ("GET", "/") | ("GET", "/index.html") => {
             write_response(&mut stream, 200, "text/html; charset=utf-8", GUI_HTML.as_bytes())
         }
@@ -164,10 +205,14 @@ fn handle_connection(
             write_json(&mut stream, 200, &json!({ "count": hits.len(), "rules": hits }))
         }
         ("GET", p) if p.starts_with("/api/rule/") => {
-            let id = &p["/api/rule/".len()..];
-            match engine.find_rule(id) {
+            let id = percent_decode(&p["/api/rule/".len()..]);
+            match engine.find_rule(&id) {
                 Some(rule) => write_json(&mut stream, 200, &json!(rule)),
-                None => write_json(&mut stream, 404, &json!({ "error": format!("Rule not found: {id}") })),
+                None => write_json(
+                    &mut stream,
+                    404,
+                    &json!({ "error": format!("Rule not found: {id}") }),
+                ),
             }
         }
         ("POST", "/api/scan") => {
@@ -189,6 +234,9 @@ fn handle_connection(
             if let Some(l) = req.lang.as_deref().and_then(LangGroup::parse) {
                 cfg.lang_filter.push(l);
             }
+            if let Some(ex) = req.exclude {
+                cfg.exclude_patterns = ex;
+            }
             if let Some(ms) = req.max_samples {
                 cfg.max_samples_per_rule = ms.clamp(1, 25);
             }
@@ -203,7 +251,7 @@ fn handle_connection(
                 .unwrap_or(TierFilter::All);
 
             let mut report = engine.scan_directory(&target, &cfg);
-            filter_report(&mut report, cat_filter, tier_filter);
+            filter_scan_report(&mut report, cat_filter, tier_filter);
             write_json(&mut stream, 200, &json!(report))
         }
         ("POST", "/api/scan-snippet") => {
@@ -257,6 +305,9 @@ fn handle_connection(
             if let Some(s) = req.min_severity.as_deref().and_then(Severity::parse) {
                 cfg.min_severity = s;
             }
+            if let Some(ex) = req.exclude {
+                cfg.exclude_patterns = ex;
+            }
             if let Some(ng) = req.no_git {
                 cfg.use_git_ls_files = !ng;
             }
@@ -265,17 +316,44 @@ fn handle_connection(
         }
         ("POST", "/api/export/security-markdown") => {
             let Ok(report) = serde_json::from_slice::<SecurityAuditReport>(&body) else {
-                return write_json(&mut stream, 400, &json!({ "error": "Invalid security audit JSON" }));
+                return write_json(
+                    &mut stream,
+                    400,
+                    &json!({ "error": "Invalid security audit JSON" }),
+                );
             };
             let md = format_security_audit_markdown(&report);
             write_response(&mut stream, 200, "text/markdown; charset=utf-8", md.as_bytes())
+        }
+        ("POST", "/api/export/security-sarif") => {
+            let Ok(report) = serde_json::from_slice::<SecurityAuditReport>(&body) else {
+                return write_json(
+                    &mut stream,
+                    400,
+                    &json!({ "error": "Invalid security audit JSON" }),
+                );
+            };
+            match format_security_audit_sarif(&report) {
+                Ok(s) => write_response(
+                    &mut stream,
+                    200,
+                    "application/sarif+json; charset=utf-8",
+                    s.as_bytes(),
+                ),
+                Err(e) => write_json(&mut stream, 500, &json!({ "error": e.to_string() })),
+            }
         }
         ("POST", "/api/export/sarif") => {
             let Ok(report) = serde_json::from_slice::<ScanReport>(&body) else {
                 return write_json(&mut stream, 400, &json!({ "error": "Invalid report JSON" }));
             };
             match format_sarif(&report) {
-                Ok(s) => write_response(&mut stream, 200, "application/sarif+json; charset=utf-8", s.as_bytes()),
+                Ok(s) => write_response(
+                    &mut stream,
+                    200,
+                    "application/sarif+json; charset=utf-8",
+                    s.as_bytes(),
+                ),
                 Err(e) => write_json(&mut stream, 500, &json!({ "error": e.to_string() })),
             }
         }
@@ -287,31 +365,6 @@ fn handle_connection(
             write_response(&mut stream, 200, "text/markdown; charset=utf-8", md.as_bytes())
         }
         _ => write_json(&mut stream, 404, &json!({ "error": "Not found" })),
-    }
-}
-
-fn filter_report(report: &mut ScanReport, cat_filter: Option<Category>, tier_filter: TierFilter) {
-    if cat_filter.is_none() && tier_filter == TierFilter::All {
-        return;
-    }
-    report.triggered_rules.retain(|r| {
-        cat_filter.is_none_or(|c| r.category == c)
-            && match tier_filter {
-                TierFilter::All => true,
-                TierFilter::Core => r.tier == Tier::Core,
-                TierFilter::Expanded => r.tier == Tier::Expanded,
-            }
-    });
-    report.triggered_rules_count = report.triggered_rules.len();
-    report.total_matches = report.triggered_rules.iter().map(|r| r.count).sum();
-    for v in report.severity_counts.values_mut() {
-        *v = 0;
-    }
-    for r in &report.triggered_rules {
-        *report
-            .severity_counts
-            .entry(r.severity.as_str().to_string())
-            .or_insert(0) += r.count;
     }
 }
 
@@ -399,13 +452,86 @@ fn write_response(
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::{build_rules, BuildOptions};
+
+    fn http_roundtrip(listener: &TcpListener, engine: &Arc<AuditEngine>, raw_req: &str) -> String {
+        let addr = listener.local_addr().expect("local_addr");
+        let eng = Arc::clone(engine);
+        let server_stream = {
+            let mut client = TcpStream::connect(addr).expect("connect");
+            let (srv, _) = listener.accept().expect("accept");
+            client.write_all(raw_req.as_bytes()).expect("write req");
+            client.flush().expect("flush");
+            let handle = thread::spawn(move || handle_connection(srv, &eng, "."));
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).expect("read resp");
+            handle.join().expect("join").expect("handle_connection");
+            resp
+        };
+        server_stream
+    }
+
+    #[test]
+    fn gui_http_endpoints_serve_spa_stats_rules_and_snippet() {
+        let built = build_rules(&BuildOptions {
+            category: None,
+            tier: TierFilter::Core,
+            custom_rules_path: None,
+        });
+        let engine = Arc::new(AuditEngine::new(built.rules));
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            // Skip gracefully if restricted sandbox blocks loopback bind.
+            return;
+        };
+
+        let index = http_roundtrip(&listener, &engine, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(index.starts_with("HTTP/1.1 200 OK"));
+        assert!(index.contains("X-Frame-Options: DENY"));
+        assert!(index.contains("Anvarea"));
+
+        let health = http_roundtrip(
+            &listener,
+            &engine,
+            "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(health.starts_with("HTTP/1.1 200 OK"));
+        assert!(health.contains("\"ok\":true"));
+
+        let rule_lookup = http_roundtrip(
+            &listener,
+            &engine,
+            "GET /api/rule/SUP-CORE-001 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(rule_lookup.starts_with("HTTP/1.1 200 OK"));
+        assert!(rule_lookup.contains("SUP-CORE-001"));
+
+        let body = json!({
+            "filename": "app.rs",
+            "code": "#![allow(warnings)]\nfn f(){let _ = std::fs::write(\"a\",\"b\");}"
+        })
+        .to_string();
+        let post = format!(
+            "POST /api/scan-snippet HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let snip = http_roundtrip(&listener, &engine, &post);
+        assert!(snip.starts_with("HTTP/1.1 200 OK"));
+        assert!(snip.contains("SUP-CORE-001"));
+    }
 }

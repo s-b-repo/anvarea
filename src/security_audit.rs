@@ -450,13 +450,32 @@ fn run_posture_checks(root: &Path, files: &[String]) -> Vec<SecurityPostureFindi
             || base == "credentials.json";
 
         if is_env_secret || is_key_file {
+            let abs = root.join(rel);
+            let populated_secret = if is_env_secret {
+                fs::read_to_string(&abs)
+                    .map(|body| env_has_non_empty_secret(&body))
+                    .unwrap_or(true)
+            } else {
+                true
+            };
+            let (sev, title) = if populated_secret {
+                (
+                    Severity::Critical,
+                    "Sensitive secret or key file tracked in repository",
+                )
+            } else {
+                (
+                    Severity::Medium,
+                    "Tracked .env template file (rename to .env.example to prevent accidental secret commits)",
+                )
+            };
             findings.push(SecurityPostureFinding {
                 id: "POSTURE-001".to_string(),
                 cwe: "CWE-798".to_string(),
                 owasp: "A07:2021-Identification and Authentication Failures".to_string(),
-                severity: Severity::Critical,
+                severity: sev,
                 area: "secrets-exposure".to_string(),
-                title: "Sensitive secret or key file tracked in repository".to_string(),
+                title: title.to_string(),
                 remediation: "Remove secret/key files from git, add to .gitignore, and rotate any exposed credentials.".to_string(),
                 file: rel.clone(),
                 line: None,
@@ -474,13 +493,17 @@ fn run_posture_checks(root: &Path, files: &[String]) -> Vec<SecurityPostureFindi
         let is_android_manifest = base == "androidmanifest.xml";
         let is_info_plist = base == "info.plist";
         let is_pkg_json = base == "package.json";
+        let is_requirements = base == "requirements.txt";
+        let is_cargo_toml = base == "cargo.toml";
 
         if !(is_workflow
             || is_dockerfile
             || is_compose
             || is_android_manifest
             || is_info_plist
-            || is_pkg_json)
+            || is_pkg_json
+            || is_requirements
+            || is_cargo_toml)
         {
             continue;
         }
@@ -502,6 +525,10 @@ fn run_posture_checks(root: &Path, files: &[String]) -> Vec<SecurityPostureFindi
             inspect_info_plist(rel, &content, &mut findings);
         } else if is_pkg_json {
             inspect_package_json(rel, &content, &mut findings);
+        } else if is_requirements {
+            inspect_requirements_txt(rel, &content, &mut findings);
+        } else if is_cargo_toml {
+            inspect_cargo_toml(rel, &content, &mut findings);
         }
     }
 
@@ -726,6 +753,186 @@ fn inspect_package_json(rel: &str, content: &str, out: &mut Vec<SecurityPostureF
             });
         }
     }
+}
+
+fn env_has_non_empty_secret(content: &str) -> bool {
+    for line in content.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            let kl = k.trim().to_ascii_lowercase();
+            let val = v.trim().trim_matches('"').trim_matches('\'');
+            let is_secret_key = kl.contains("secret")
+                || kl.contains("token")
+                || kl.contains("key")
+                || kl.contains("password")
+                || kl.contains("dsn")
+                || kl.contains("auth");
+            let looks_placeholder = val.is_empty()
+                || val.starts_with('<')
+                || val.contains("your_")
+                || val.contains("changeme")
+                || val.contains("example")
+                || val.contains("placeholder")
+                || val == "xxx";
+            if is_secret_key && !looks_placeholder && val.len() >= 8 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn inspect_requirements_txt(rel: &str, content: &str, out: &mut Vec<SecurityPostureFinding>) {
+    for (idx, line) in content.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with('-') {
+            continue;
+        }
+        if t.contains("http://") {
+            out.push(SecurityPostureFinding {
+                id: "POSTURE-006B".to_string(),
+                cwe: "CWE-494".to_string(),
+                owasp: "A08:2021-Software and Data Integrity Failures".to_string(),
+                severity: Severity::High,
+                area: "supply-chain".to_string(),
+                title: "requirements.txt downloads dependency over plaintext http://".to_string(),
+                remediation: "Switch dependency source URL to HTTPS with hash pinning.".to_string(),
+                file: rel.to_string(),
+                line: Some(idx + 1),
+                evidence: t.chars().take(120).collect(),
+            });
+        } else if !t.contains("==") && !t.contains('@') {
+            out.push(SecurityPostureFinding {
+                id: "POSTURE-006C".to_string(),
+                cwe: "CWE-1104".to_string(),
+                owasp: "A06:2021-Vulnerable and Outdated Components".to_string(),
+                severity: Severity::Low,
+                area: "supply-chain".to_string(),
+                title: "Unpinned Python dependency in requirements.txt".to_string(),
+                remediation: "Pin exact versions (pkg==x.y.z) or use a lockfile for reproducible builds.".to_string(),
+                file: rel.to_string(),
+                line: Some(idx + 1),
+                evidence: t.chars().take(120).collect(),
+            });
+        }
+    }
+}
+
+fn inspect_cargo_toml(rel: &str, content: &str, out: &mut Vec<SecurityPostureFinding>) {
+    for (idx, line) in content.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with('#') {
+            continue;
+        }
+        if t.contains("git = \"http://") {
+            out.push(SecurityPostureFinding {
+                id: "POSTURE-006D".to_string(),
+                cwe: "CWE-494".to_string(),
+                owasp: "A08:2021-Software and Data Integrity Failures".to_string(),
+                severity: Severity::High,
+                area: "supply-chain".to_string(),
+                title: "Cargo.toml git dependency uses plaintext http://".to_string(),
+                remediation: "Use HTTPS and pin an explicit `rev = \"<commit-sha>\"`.".to_string(),
+                file: rel.to_string(),
+                line: Some(idx + 1),
+                evidence: t.chars().take(120).collect(),
+            });
+        } else if t.ends_with("= \"*\"") {
+            out.push(SecurityPostureFinding {
+                id: "POSTURE-006E".to_string(),
+                cwe: "CWE-1104".to_string(),
+                owasp: "A06:2021-Vulnerable and Outdated Components".to_string(),
+                severity: Severity::Medium,
+                area: "supply-chain".to_string(),
+                title: "Cargo.toml uses wildcard '*' dependency version".to_string(),
+                remediation: "Specify an explicit SemVer range instead of '*'.".to_string(),
+                file: rel.to_string(),
+                line: Some(idx + 1),
+                evidence: t.chars().take(120).collect(),
+            });
+        }
+    }
+}
+
+pub fn format_security_audit_sarif(
+    report: &SecurityAuditReport,
+) -> Result<String, serde_json::Error> {
+    let mut rules_json = Vec::new();
+    let mut results_json = Vec::new();
+    let mut seen_rule_ids = rustc_hash::FxHashSet::default();
+
+    for pf in &report.posture_findings {
+        if seen_rule_ids.insert(pf.id.clone()) {
+            rules_json.push(serde_json::json!({
+                "id": pf.id,
+                "shortDescription": { "text": pf.title },
+                "help": { "text": pf.remediation },
+                "defaultConfiguration": { "level": pf.severity.sarif_level() },
+                "properties": { "cwe": pf.cwe, "owasp": pf.owasp, "area": pf.area }
+            }));
+        }
+        results_json.push(serde_json::json!({
+            "ruleId": pf.id,
+            "level": pf.severity.sarif_level(),
+            "message": { "text": format!("[{}] {} — {}", pf.cwe, pf.title, pf.evidence) },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": { "uri": pf.file },
+                    "region": { "startLine": pf.line.unwrap_or(1) }
+                }
+            }]
+        }));
+    }
+
+    for r in report
+        .code_findings
+        .iter()
+        .chain(report.security_suppressions.iter())
+    {
+        let meta = map_rule_to_cwe(r);
+        if seen_rule_ids.insert(r.id.clone()) {
+            rules_json.push(serde_json::json!({
+                "id": r.id,
+                "shortDescription": { "text": r.message },
+                "help": { "text": meta.remediation },
+                "defaultConfiguration": { "level": r.severity.sarif_level() },
+                "properties": { "cwe": meta.cwe, "owasp": meta.owasp, "language": r.lang_group.as_str() }
+            }));
+        }
+        for s in &r.samples {
+            results_json.push(serde_json::json!({
+                "ruleId": r.id,
+                "level": r.severity.sarif_level(),
+                "message": { "text": format!("[{}] {} ({})", meta.cwe, r.message, s.snippet) },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": s.file },
+                        "region": { "startLine": s.line }
+                    }
+                }]
+            }));
+        }
+    }
+
+    let sarif = serde_json::json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "anvarea-security-audit",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "informationUri": "https://github.com/s-b-repo/anvarea",
+                    "rules": rules_json
+                }
+            },
+            "results": results_json
+        }]
+    });
+    serde_json::to_string_pretty(&sarif)
 }
 
 pub fn format_security_audit_pretty(report: &SecurityAuditReport, color: bool) -> String {

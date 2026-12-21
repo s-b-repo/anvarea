@@ -147,7 +147,24 @@ pub fn load_custom_rules_ndjson(path: &Path) -> io::Result<Vec<Rule>> {
     Ok(rules)
 }
 
+pub fn build_rules_checked(options: &BuildOptions) -> io::Result<BuiltRules> {
+    let mut built = build_rules_builtin(options);
+    if let Some(custom_path) = &options.custom_rules_path {
+        let custom = load_custom_rules_ndjson(custom_path)?;
+        built.custom_loaded = custom.len();
+        built.rules.extend(custom);
+    }
+    Ok(built)
+}
+
 pub fn build_rules(options: &BuildOptions) -> BuiltRules {
+    match build_rules_checked(options) {
+        Ok(b) => b,
+        Err(_) => build_rules_builtin(options),
+    }
+}
+
+fn build_rules_builtin(options: &BuildOptions) -> BuiltRules {
     let packs: Vec<Box<dyn RulePack>> = vec![
         Box::new(security::SecurityRulePack),
         Box::new(logic::LogicBugsRulePack),
@@ -218,18 +235,10 @@ pub fn build_rules(options: &BuildOptions) -> BuiltRules {
         counts.insert(cat.as_str().to_string(), c_count);
     }
 
-    let mut custom_loaded = 0usize;
-    if let Some(custom_path) = &options.custom_rules_path {
-        if let Ok(custom) = load_custom_rules_ndjson(custom_path) {
-            custom_loaded = custom.len();
-            rules.extend(custom);
-        }
-    }
-
     BuiltRules {
         rules,
         counts,
-        custom_loaded,
+        custom_loaded: 0,
     }
 }
 
