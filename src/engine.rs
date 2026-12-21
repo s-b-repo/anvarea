@@ -1,11 +1,11 @@
-use crate::lang::{classify_file, discover_files};
+use crate::lang::{classify_file, discover_files, is_comment_line};
 use crate::model::{
-    Category, CategoryStats, IndexKind, LangGroup, MatchSample, Rule, ScanConfig, ScanMeta,
-    ScanReport, Tier, TriggeredRule,
+    Category, CategoryStats, IndexKind, LangGroup, LineScope, MatchSample, Rule, ScanConfig,
+    ScanMeta, ScanReport, Severity, Tier, TriggeredRule,
 };
 use aho_corasick::AhoCorasick;
 use memchr::memmem;
-use regex::Regex;
+use regex::bytes::{Regex, RegexBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,16 +30,48 @@ impl RegexCache {
         }
     }
 
+    fn compile_rule(rule: &Rule) -> Result<Regex, regex::Error> {
+        RegexBuilder::new(&rule.pattern)
+            .case_insensitive(rule.case_insensitive)
+            .unicode(rule.needs_unicode())
+            .dfa_size_limit(128 * 1024)
+            .size_limit(2 * 1024 * 1024)
+            .build()
+    }
+
     fn get_or_compile(&mut self, rule_idx: usize, rule: &Rule) -> Option<&Regex> {
         if !self.map.contains_key(&rule_idx) {
             if self.map.len() >= self.limit {
                 self.map.clear();
             }
-            let pat = rule.full_regex_pattern();
-            let compiled = Regex::new(&pat).ok()?;
+            let compiled = Self::compile_rule(rule).ok()?;
             self.map.insert(rule_idx, compiled);
         }
         self.map.get(&rule_idx)
+    }
+}
+
+struct ScanState {
+    cache: RegexCache,
+    candidate_rules: Vec<usize>,
+    seen_sub_pats: FxHashSet<usize>,
+    rule_hit_counts: Vec<usize>,
+    rule_samples: FxHashMap<usize, Vec<MatchSample>>,
+    candidate_rule_checks: usize,
+    regex_executions: usize,
+}
+
+impl ScanState {
+    fn new(num_rules: usize, cache_limit: usize) -> Self {
+        Self {
+            cache: RegexCache::new(cache_limit),
+            candidate_rules: Vec::with_capacity(2048),
+            seen_sub_pats: FxHashSet::default(),
+            rule_hit_counts: vec![0usize; num_rules],
+            rule_samples: FxHashMap::default(),
+            candidate_rule_checks: 0,
+            regex_executions: 0,
+        }
     }
 }
 
@@ -109,6 +141,36 @@ impl AuditEngine {
         &self.rules
     }
 
+    pub fn find_rule(&self, id: &str) -> Option<&Rule> {
+        let upper = id.to_ascii_uppercase();
+        self.rules.iter().find(|r| r.id.eq_ignore_ascii_case(&upper))
+    }
+
+    pub fn search_rules(
+        &self,
+        query: &str,
+        category: Option<Category>,
+        lang: Option<LangGroup>,
+        tier: Option<Tier>,
+        limit: usize,
+    ) -> Vec<&Rule> {
+        let q = query.to_ascii_lowercase();
+        self.rules
+            .iter()
+            .filter(|r| category.is_none_or(|c| r.category == c))
+            .filter(|r| lang.is_none_or(|l| r.lang_group == l))
+            .filter(|r| tier.is_none_or(|t| r.tier == t))
+            .filter(|r| {
+                q.is_empty()
+                    || r.id.to_ascii_lowercase().contains(&q)
+                    || r.message.to_ascii_lowercase().contains(&q)
+                    || r.pattern.to_ascii_lowercase().contains(&q)
+                    || r.lang_group.as_str().contains(&q)
+            })
+            .take(limit)
+            .collect()
+    }
+
     /// Compiles every pattern through Rust's linear-time regex engine without retaining
     /// compiled automata in memory so heap stays flat.
     pub fn validate_all(&self) -> ValidationSummary {
@@ -116,8 +178,7 @@ impl AuditEngine {
         let mut invalid = 0usize;
         let mut errors = Vec::new();
         for rule in &self.rules {
-            let pat = rule.full_regex_pattern();
-            if let Err(err) = Regex::new(&pat) {
+            if let Err(err) = RegexCache::compile_rule(rule) {
                 invalid += 1;
                 if errors.len() < 15 {
                     errors.push(format!("{}: {}", rule.id, err));
@@ -133,30 +194,17 @@ impl AuditEngine {
     }
 
     /// Scans a single in-memory text buffer as if it lived at `virtual_path`.
-    pub fn scan_text(&self, virtual_path: &str, content: &str, config: &ScanConfig) -> Vec<TriggeredRule> {
-        let mut cache = RegexCache::new(config.regex_cache_limit);
-        let mut rule_hit_counts = vec![0usize; self.rules.len()];
-        let mut rule_samples: FxHashMap<usize, Vec<MatchSample>> = FxHashMap::default();
-        let mut candidate_rules = Vec::with_capacity(512);
-        let mut seen_sub_pats = FxHashSet::default();
-        let mut dummy_checks = 0usize;
-        let mut dummy_execs = 0usize;
-
-        self.scan_buffer(
-            virtual_path,
-            content,
-            config,
-            &mut cache,
-            &mut candidate_rules,
-            &mut seen_sub_pats,
-            &mut rule_hit_counts,
-            &mut rule_samples,
-            &mut dummy_checks,
-            &mut dummy_execs,
-        );
+    pub fn scan_text(
+        &self,
+        virtual_path: &str,
+        content: &str,
+        config: &ScanConfig,
+    ) -> Vec<TriggeredRule> {
+        let mut state = ScanState::new(self.rules.len(), config.regex_cache_limit);
+        let _ = self.scan_buffer(virtual_path, content, config, &mut state);
 
         let mut triggered = Vec::new();
-        for (idx, &count) in rule_hit_counts.iter().enumerate() {
+        for (idx, &count) in state.rule_hit_counts.iter().enumerate() {
             if count == 0 {
                 continue;
             }
@@ -171,85 +219,99 @@ impl AuditEngine {
                 case_insensitive: rule.case_insensitive,
                 message: rule.message.clone(),
                 count,
-                samples: rule_samples.remove(&idx).unwrap_or_default(),
+                samples: state.rule_samples.remove(&idx).unwrap_or_default(),
             });
         }
         triggered.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.id.cmp(&b.id)));
         triggered
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn scan_buffer(
         &self,
         rel_path: &str,
         content: &str,
         config: &ScanConfig,
-        cache: &mut RegexCache,
-        candidate_rules: &mut Vec<usize>,
-        seen_sub_pats: &mut FxHashSet<usize>,
-        rule_hit_counts: &mut [usize],
-        rule_samples: &mut FxHashMap<usize, Vec<MatchSample>>,
-        candidate_rule_checks: &mut usize,
-        regex_executions: &mut usize,
+        state: &mut ScanState,
     ) -> usize {
         let lang_groups = classify_file(rel_path);
+        let primary_lang = lang_groups.first().copied().unwrap_or(LangGroup::All);
+        if !config.lang_filter.is_empty()
+            && !lang_groups.iter().any(|lg| config.lang_filter.contains(lg))
+        {
+            return 0;
+        }
+
         let lower_content = content.to_lowercase();
         let lower_bytes = lower_content.as_bytes();
         let word_tokens = extract_word_tokens(&lower_content);
 
-        candidate_rules.clear();
+        state.candidate_rules.clear();
         for &lg in &lang_groups {
             if let Some(word_map) = self.word_index.get(&lg) {
                 for tok in &word_tokens {
                     if let Some(bucket) = word_map.get(*tok) {
-                        candidate_rules.extend_from_slice(bucket);
+                        state.candidate_rules.extend_from_slice(bucket);
                     }
                 }
             }
             if let Some(sub_idx) = self.substr_index.get(&lg) {
-                seen_sub_pats.clear();
+                state.seen_sub_pats.clear();
                 for m in sub_idx.ac.find_iter(lower_bytes) {
                     let pid = m.pattern().as_usize();
-                    if seen_sub_pats.insert(pid) {
-                        candidate_rules.extend_from_slice(&sub_idx.buckets[pid]);
+                    if state.seen_sub_pats.insert(pid) {
+                        state.candidate_rules.extend_from_slice(&sub_idx.buckets[pid]);
                     }
                 }
             }
         }
 
-        if candidate_rules.is_empty() {
+        if state.candidate_rules.is_empty() {
             return 0;
         }
 
-        let mut lines: Option<Vec<&str>> = None;
-        let mut lower_lines: Option<Vec<&str>> = None;
+        // Memoize file-level `must_contain` lookups so shared literals are scanned once per file.
+        let mut must_contain_memo: FxHashMap<&str, bool> = FxHashMap::default();
+        let mut file_lines_opt: Option<(Vec<&str>, Vec<&str>, Vec<bool>)> = None;
         let mut file_matches = 0usize;
 
-        for &rule_idx in candidate_rules.iter() {
+        for idx_pos in 0..state.candidate_rules.len() {
+            let rule_idx = state.candidate_rules[idx_pos];
             let rule = &self.rules[rule_idx];
-            *candidate_rule_checks += 1;
-
-            if !rule.must_contain.is_empty()
-                && memmem::find(lower_bytes, rule.must_contain.as_bytes()).is_none()
-            {
+            if !rule.severity.meets_threshold(config.min_severity) {
                 continue;
             }
+            state.candidate_rule_checks += 1;
 
-            if lines.is_none() {
-                lines = Some(content.lines().collect());
-                lower_lines = Some(lower_content.lines().collect());
+            if !rule.must_contain.is_empty() {
+                let mc = rule.must_contain.as_str();
+                let found = *must_contain_memo
+                    .entry(mc)
+                    .or_insert_with(|| memmem::find(lower_bytes, mc.as_bytes()).is_some());
+                if !found {
+                    continue;
+                }
             }
 
-            let Some(re) = cache.get_or_compile(rule_idx, rule) else {
+            let (file_lines, file_lower_lines, comment_flags) = file_lines_opt.get_or_insert_with(|| {
+                let raw_lines: Vec<&str> = content.lines().collect();
+                let low_lines: Vec<&str> = lower_content.lines().collect();
+                let flags: Vec<bool> = raw_lines
+                    .iter()
+                    .map(|l| is_comment_line(l.trim_start(), primary_lang))
+                    .collect();
+                (raw_lines, low_lines, flags)
+            });
+
+            let Some(re) = state.cache.get_or_compile(rule_idx, rule) else {
                 continue;
             };
-            *regex_executions += 1;
+            state.regex_executions += 1;
 
-            let file_lines = lines.as_ref().unwrap();
-            let file_lower_lines = lower_lines.as_ref().unwrap();
             let line_count = file_lines.len().min(file_lower_lines.len());
-
             for line_idx in 0..line_count {
+                if rule.scope == LineScope::CodeOnly && comment_flags[line_idx] {
+                    continue;
+                }
                 let line = file_lines[line_idx];
                 if line.is_empty() || line.len() > config.max_line_length {
                     continue;
@@ -269,10 +331,10 @@ impl AuditEngine {
                     continue;
                 }
 
-                if re.is_match(line) {
-                    rule_hit_counts[rule_idx] += 1;
+                if re.is_match(line.as_bytes()) {
+                    state.rule_hit_counts[rule_idx] += 1;
                     file_matches += 1;
-                    let samples = rule_samples.entry(rule_idx).or_default();
+                    let samples = state.rule_samples.entry(rule_idx).or_default();
                     if samples.len() < config.max_samples_per_rule {
                         samples.push(MatchSample {
                             file: rel_path.to_string(),
@@ -289,21 +351,13 @@ impl AuditEngine {
 
     pub fn scan_directory(&self, root: &Path, config: &ScanConfig) -> ScanReport {
         let start = Instant::now();
-        let files = discover_files(root, config.use_git_ls_files);
-        let mut cache = RegexCache::new(config.regex_cache_limit);
+        let files = discover_files(root, config.use_git_ls_files, &config.exclude_patterns);
+        let mut state = ScanState::new(self.rules.len(), config.regex_cache_limit);
 
-        let mut rule_hit_counts = vec![0usize; self.rules.len()];
-        let mut rule_samples: FxHashMap<usize, Vec<MatchSample>> = FxHashMap::default();
         let mut lang_file_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut lang_match_counts: BTreeMap<String, usize> = BTreeMap::new();
-
         let mut scanned_files = 0usize;
         let mut skipped_large_files = 0usize;
-        let mut candidate_rule_checks = 0usize;
-        let mut regex_executions = 0usize;
-
-        let mut candidate_rules: Vec<usize> = Vec::with_capacity(2048);
-        let mut seen_sub_pats: FxHashSet<usize> = FxHashSet::default();
 
         for rel_path in &files {
             let abs_path = root.join(rel_path);
@@ -328,22 +382,23 @@ impl AuditEngine {
                 continue;
             };
 
+            let lang_groups = classify_file(rel_path);
+            if !config.lang_filter.is_empty()
+                && !lang_groups.iter().any(|lg| config.lang_filter.contains(lg))
+            {
+                continue;
+            }
+
             scanned_files += 1;
-            let primary_lang = classify_file(rel_path)[0].as_str().to_string();
+            let primary_lang = lang_groups
+                .first()
+                .copied()
+                .unwrap_or(LangGroup::All)
+                .as_str()
+                .to_string();
             *lang_file_counts.entry(primary_lang.clone()).or_insert(0) += 1;
 
-            let matches = self.scan_buffer(
-                rel_path,
-                &content,
-                config,
-                &mut cache,
-                &mut candidate_rules,
-                &mut seen_sub_pats,
-                &mut rule_hit_counts,
-                &mut rule_samples,
-                &mut candidate_rule_checks,
-                &mut regex_executions,
-            );
+            let matches = self.scan_buffer(rel_path, &content, config, &mut state);
             if matches > 0 {
                 *lang_match_counts.entry(primary_lang).or_insert(0) += matches;
             }
@@ -359,15 +414,30 @@ impl AuditEngine {
             }
         }
 
+        let mut severity_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for sev in [
+            Severity::Critical,
+            Severity::High,
+            Severity::Medium,
+            Severity::Low,
+            Severity::Info,
+        ] {
+            severity_counts.insert(sev.as_str().to_string(), 0);
+        }
+
         let mut triggered_rules = Vec::new();
         let mut total_matches = 0usize;
 
-        for (idx, &count) in rule_hit_counts.iter().enumerate() {
+        for (idx, &count) in state.rule_hit_counts.iter().enumerate() {
             if count == 0 {
                 continue;
             }
             let rule = &self.rules[idx];
             total_matches += count;
+            *severity_counts
+                .entry(rule.severity.as_str().to_string())
+                .or_insert(0) += count;
+
             if let Some(st) = category_stats.get_mut(rule.category.as_str()) {
                 st.rules_triggered += 1;
                 st.total_matches += count;
@@ -392,23 +462,30 @@ impl AuditEngine {
                 case_insensitive: rule.case_insensitive,
                 message: rule.message.clone(),
                 count,
-                samples: rule_samples.remove(&idx).unwrap_or_default(),
+                samples: state.rule_samples.remove(&idx).unwrap_or_default(),
             });
         }
 
-        triggered_rules.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.id.cmp(&b.id)));
+        triggered_rules.sort_by(|a, b| {
+            a.severity
+                .cmp(&b.severity)
+                .then_with(|| b.count.cmp(&a.count))
+                .then_with(|| a.id.cmp(&b.id))
+        });
 
         ScanReport {
             meta: ScanMeta {
+                target: root.display().to_string(),
                 total_rules: self.rules.len(),
                 scanned_files,
                 skipped_large_files,
-                candidate_rule_checks,
-                regex_executions,
+                candidate_rule_checks: state.candidate_rule_checks,
+                regex_executions: state.regex_executions,
                 elapsed_ms: start.elapsed().as_millis(),
                 peak_rss_mb: read_peak_rss_mb(),
             },
             category_stats,
+            severity_counts,
             lang_file_counts,
             lang_match_counts,
             triggered_rules_count: triggered_rules.len(),
@@ -443,14 +520,7 @@ fn is_word_byte(b: u8) -> bool {
 }
 
 fn truncate_utf8(s: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i >= max_chars {
-            break;
-        }
-        out.push(ch);
-    }
-    out
+    s.chars().take(max_chars).collect()
 }
 
 fn read_peak_rss_mb() -> Option<usize> {
@@ -471,17 +541,18 @@ mod tests {
     use crate::rules::{build_rules, BuildOptions};
 
     #[test]
-    fn builds_and_validates_120k_unique_patterns() {
+    fn builds_and_validates_160k_unique_patterns() {
         let built = build_rules(&BuildOptions {
             category: None,
             tier: TierFilter::All,
+            custom_rules_path: None,
         });
-        assert_eq!(built.rules.len(), TARGET_PER_CATEGORY * 6);
-        assert_eq!(built.rules.len(), 120_000);
+        assert_eq!(built.rules.len(), TARGET_PER_CATEGORY * 8);
+        assert_eq!(built.rules.len(), 160_000);
 
         let engine = AuditEngine::new(built.rules);
         let summary = engine.validate_all();
-        assert_eq!(summary.total, 120_000);
+        assert_eq!(summary.total, 160_000);
         assert_eq!(
             summary.invalid, 0,
             "Invalid regexes found: {:?}",
@@ -490,10 +561,32 @@ mod tests {
     }
 
     #[test]
+    fn skips_comments_for_code_only_rules_and_keeps_suppressions() {
+        let built = build_rules(&BuildOptions {
+            category: None,
+            tier: TierFilter::Core,
+            custom_rules_path: None,
+        });
+        let engine = AuditEngine::new(built.rules);
+        let cfg = ScanConfig::default();
+
+        // Comment containing `as any` should NOT trigger CodeOnly LOG-CORE-016,
+        // while `// eslint-disable-next-line` MUST still trigger AllLines SUP-CORE-012.
+        let hits = engine.scan_text(
+            "src/sample.ts",
+            "// avoid casting as any here\n// eslint-disable-next-line\nconst x = 1;\n",
+            &cfg,
+        );
+        assert!(!hits.iter().any(|h| h.id == "LOG-CORE-016"));
+        assert!(hits.iter().any(|h| h.id == "SUP-CORE-012"));
+    }
+
+    #[test]
     fn detects_suppressions_swallowing_and_logic_bugs_across_languages() {
         let built = build_rules(&BuildOptions {
             category: None,
             tier: TierFilter::Core,
+            custom_rules_path: None,
         });
         let engine = AuditEngine::new(built.rules);
         let cfg = ScanConfig::default();
@@ -518,11 +611,7 @@ mod tests {
         assert!(py_hits.iter().any(|h| h.id == "SWL-CORE-012"));
         assert!(py_hits.iter().any(|h| h.id == "LOG-CORE-024"));
 
-        let go_hits = engine.scan_text(
-            "main.go",
-            "//nolint:errcheck\n_ = file.Close()\n",
-            &cfg,
-        );
+        let go_hits = engine.scan_text("main.go", "//nolint:errcheck\n_ = file.Close()\n", &cfg);
         assert!(go_hits.iter().any(|h| h.id == "SUP-CORE-022"));
         assert!(go_hits.iter().any(|h| h.id == "SWL-CORE-015"));
 

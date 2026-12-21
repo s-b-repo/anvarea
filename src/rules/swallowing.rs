@@ -1,6 +1,11 @@
-use crate::model::{Category, IndexKind, LangGroup, Rule, Severity, Tier, EXPANDED_PER_CATEGORY};
-use crate::rules::{dedupe_key, make_rule, push_unique, RulePack};
+use crate::model::{
+    Category, IndexKind, LangGroup, LineScope, Rule, Severity, Tier, EXPANDED_PER_CATEGORY,
+};
+use crate::rules::{dedupe_key, push_unique, RulePack, RuleSpec};
 use rustc_hash::FxHashSet;
+
+type SwallowTemplate = (&'static str, &'static str, &'static str);
+type LangSwallowMatrix = (LangGroup, &'static [SwallowTemplate]);
 
 pub struct ErrorSwallowingRulePack;
 
@@ -21,20 +26,22 @@ impl RulePack for ErrorSwallowingRulePack {
                  pat: &str,
                  ci: bool,
                  msg: &str| {
-            make_rule(
-                format!("SWL-CORE-{n:03}"),
-                c,
-                Tier::Core,
-                sev,
-                lg,
-                ik,
-                key,
-                mc,
-                ex,
-                pat.to_string(),
-                ci,
-                msg.to_string(),
-            )
+            RuleSpec {
+                id: format!("SWL-CORE-{n:03}"),
+                category: c,
+                tier: Tier::Core,
+                severity: sev,
+                lang_group: lg,
+                index_kind: ik,
+                index_key: key,
+                must_contain: mc,
+                exclude_substrings: ex,
+                scope: LineScope::CodeOnly,
+                pattern: pat.to_string(),
+                case_insensitive: ci,
+                message: msg.to_string(),
+            }
+            .build()
         };
 
         vec![
@@ -60,7 +67,7 @@ impl RulePack for ErrorSwallowingRulePack {
             r(20, Severity::Medium, LangGroup::Java, IndexKind::Word, "printstacktrace", ".printstacktrace(", &[], r"\.printStackTrace\s*\(\s*\)", false, "Java e.printStackTrace() writes to stderr and swallows error"),
             r(21, Severity::High, LangGroup::Java, IndexKind::Word, "catch", "throwable", &[], r"\bcatch\s*\(\s*(?:Throwable|Error)\s+\w+\s*\)", false, "Java catching Throwable/Error swallows JVM fatal errors"),
             r(22, Severity::High, LangGroup::Kotlin, IndexKind::Word, "catch", "catch", &[], r"\bcatch\s*\([^)]+\)\s*\{\s*\}", false, "Kotlin empty catch block swallows exceptions"),
-            r(23, Severity::High, LangGroup::Kotlin, IndexKind::Word, "runCatching", "runcatching", &[], r"\brunCatching\s*\{[^}]*\}\.getOrNull\s*\(\)", false, "Kotlin runCatching{}.getOrNull() swallows CancellationException and errors"),
+            r(23, Severity::High, LangGroup::Kotlin, IndexKind::Word, "runcatching", "runcatching", &[], r"\brunCatching\s*\{[^}]*\}\.getOrNull\s*\(\)", false, "Kotlin runCatching{}.getOrNull() swallows CancellationException and errors"),
             r(24, Severity::High, LangGroup::CSharp, IndexKind::Word, "catch", "catch", &[], r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}", false, "C# empty catch block swallows exceptions"),
             r(25, Severity::High, LangGroup::CSharp, IndexKind::Word, "catch", "catch", &[], r"\bcatch\s*\(\s*Exception\s*\)\s*\{", false, "C# catch(Exception) without variable drops exception diagnostics"),
             r(26, Severity::High, LangGroup::Cpp, IndexKind::Substr, "catch (...)", "catch", &[], r"\bcatch\s*\(\s*\.\.\.\s*\)\s*\{\s*\}", false, "C++ empty catch(...) swallows all exceptions"),
@@ -71,7 +78,7 @@ impl RulePack for ErrorSwallowingRulePack {
             r(31, Severity::High, LangGroup::Ruby, IndexKind::Word, "rescue", "rescue", &[], r"\brescue\s+Exception\b", false, "Ruby `rescue Exception` catches SignalException/SystemExit"),
             r(32, Severity::High, LangGroup::Php, IndexKind::Word, "error_reporting", "error_reporting(", &[], r"\berror_reporting\s*\(\s*0\s*\)", false, "PHP error_reporting(0) silences all runtime errors"),
             r(33, Severity::High, LangGroup::Php, IndexKind::Word, "catch", "catch", &[], r"\bcatch\s*\([^)]+\)\s*\{\s*\}", false, "PHP empty catch block swallows exceptions"),
-            r(34, Severity::Medium, LangGroup::Php, IndexKind::Substr, "@$", "@", &[], r"@[a-zA-Z_][a-zA-Z0-9_]*\s*\(", false, "PHP @ error-control operator suppresses function errors"),
+            r(34, Severity::Medium, LangGroup::Php, IndexKind::Substr, "@", "@", &[], r"@[a-zA-Z_][a-zA-Z0-9_]*\s*\(", false, "PHP @ error-control operator suppresses function errors"),
             r(35, Severity::High, LangGroup::Shell, IndexKind::Substr, "2>/dev/null", "2>/dev/null", &[], r"2>\s*/dev/null", false, "Shell redirects stderr to /dev/null hiding failures"),
             r(36, Severity::High, LangGroup::Shell, IndexKind::Substr, "|| true", "|| true", &[], r"\|\|\s*(?:true|:)\b", false, "Shell `|| true` / `|| :` masks non-zero command exit code"),
             r(37, Severity::High, LangGroup::Shell, IndexKind::Substr, "set +e", "set +e", &[], r"\bset\s+\+e\b", false, "Shell `set +e` disables errexit error propagation"),
@@ -82,7 +89,7 @@ impl RulePack for ErrorSwallowingRulePack {
             r(42, Severity::High, LangGroup::Elixir, IndexKind::Word, "rescue", "rescue", &[], r"\brescue\s*_\s*->\s*(?:nil|:ok)\b", false, "Elixir `rescue _ -> nil/:ok` swallows exception"),
             r(43, Severity::High, LangGroup::Lua, IndexKind::Word, "pcall", "pcall(", &[], r"^\s*(?:pcall|xpcall)\s*\(", false, "Lua pcall/xpcall called without capturing status return value"),
             r(44, Severity::High, LangGroup::Solidity, IndexKind::Word, "catch", "catch", &[], r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}", false, "Solidity empty catch block silently ignores external call revert"),
-            r(45, Severity::High, LangGroup::Solidity, IndexKind::Substr, ".call{", ".call", &[], r"^\s*[a-zA-Z0-9_.]+\.(?:call|send|delegatecall)\b", false, "Solidity low-level call/send without checking boolean return"),
+            r(45, Severity::High, LangGroup::Solidity, IndexKind::Substr, ".call", ".call", &[], r"^\s*[a-zA-Z0-9_.]+\.(?:call|send|delegatecall)\b", false, "Solidity low-level call/send without checking boolean return"),
             r(46, Severity::Medium, LangGroup::Sql, IndexKind::Word, "nothing", "do nothing", &[], r"\bON\s+CONFLICT\b[^\n;]*\bDO\s+NOTHING\b", true, "SQL ON CONFLICT DO NOTHING silently drops conflicting writes"),
             r(47, Severity::High, LangGroup::Perl, IndexKind::Word, "eval", "eval", &[], r"\beval\s*\{[^}]*\}\s*;", false, "Perl eval{} block without checking $@ swallows errors"),
             r(48, Severity::High, LangGroup::Haskell, IndexKind::Word, "catch", "catch", &[], r"\bcatch\b[^\n]*\\_\s*->\s*return\s*\(\s*\)", false, "Haskell catch handler ignores exception and returns ()"),
@@ -112,11 +119,25 @@ impl RulePack for ErrorSwallowingRulePack {
                 &mut out,
                 &mut seen,
                 EXPANDED_PER_CATEGORY,
-                make_rule(id, c, Tier::Expanded, sev, lg, ik, key, mc, &[], pat, ci, msg),
+                RuleSpec {
+                    id,
+                    category: c,
+                    tier: Tier::Expanded,
+                    severity: sev,
+                    lang_group: lg,
+                    index_kind: ik,
+                    index_key: key,
+                    must_contain: mc,
+                    exclude_substrings: &[],
+                    scope: LineScope::CodeOnly,
+                    pattern: pat,
+                    case_insensitive: ci,
+                    message: msg,
+                }
+                .build(),
             )
         };
 
-        // Matrix 1: Fallible operations x language-specific error-swallowing idioms across ALL languages
         let fallible_ops = [
             "read", "write", "open", "close", "flush", "sync", "remove", "unlink", "rename",
             "mkdir", "rmdir", "stat", "chmod", "chown", "copy", "connect", "bind", "listen",
@@ -131,8 +152,7 @@ impl RulePack for ErrorSwallowingRulePack {
             "withdraw", "deposit", "approve", "mint", "burn", "settle", "charge", "refund",
         ];
 
-        // Per-language error-swallowing templates: (lang, must_contain_2, pattern_fn, label)
-        let lang_swallow_templates: Vec<(LangGroup, &[(&str, &str, &str)])> = vec![
+        let lang_swallow_templates: Vec<LangSwallowMatrix> = vec![
             (
                 LangGroup::Rust,
                 &[
@@ -152,7 +172,6 @@ impl RulePack for ErrorSwallowingRulePack {
                     (".catch(", r"\b{OP}\w*\s*\([^\n]{0,50}\)\.catch\s*\(\s*\(\s*\w*\s*\)\s*=>\s*\{\s*\}", ".catch(() => {}) swallows rejection"),
                     (".catch(", r"\b{OP}\w*\s*\([^\n]{0,50}\)\.catch\s*\(\s*\(\s*\w*\s*\)\s*=>\s*(?:null|undefined|false)", ".catch(() => falsy) masks failure"),
                     ("catch", r"\btry\s*\{[^\n]{0,40}\b{OP}\w*\([^\n]{0,40}\}\s*catch\s*(?:\([^)]*\))?\s*\{\s*\}", "try/catch {} swallows error"),
-                    ("catch", r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*return\s*(?:null|undefined|false)?\s*;?\s*\}[^\n]{0,20}{OP}", "catch returns fallback"),
                     ("void ", r"\bvoid\s+[a-zA-Z0-9_.]*{OP}\w*\s*\(", "void fire-and-forget drops rejection"),
                     ("console.log", r"\b{OP}\w*\s*\([^\n]{0,50}\)\.catch\s*\(\s*console\.log\s*\)", ".catch(console.log) drops failure"),
                 ],
@@ -200,7 +219,6 @@ impl RulePack for ErrorSwallowingRulePack {
                     ("catch", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\([^)]+\)\s*\{\s*\}", "empty catch swallows exception"),
                     ("printstacktrace", r"\b{OP}\w*\b[^\n]{0,40}printStackTrace\s*\(\s*\)", "printStackTrace swallows exception"),
                     ("exceptionally", r"\b{OP}\w*\b[^\n]{0,40}\.exceptionally\s*\([^)]*->\s*null\s*\)", "CompletableFuture.exceptionally(null) hides failure"),
-                    ("return null", r"\bcatch\b[^\n]{0,30}\{[^\n]{0,20}return\s+null[^\n]{0,20}{OP}", "catch returns null"),
                 ],
             ),
             (
@@ -209,7 +227,6 @@ impl RulePack for ErrorSwallowingRulePack {
                     ("catch", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\([^)]+\)\s*\{\s*\}", "empty catch swallows exception"),
                     ("getornull", r"\b{OP}\w*\b[^\n]{0,40}\.getOrNull\s*\(\s*\)", "getOrNull() drops failure cause"),
                     ("runcatching", r"\brunCatching\s*\{[^\n]{0,40}\b{OP}\w*", "runCatching may swallow CancellationException"),
-                    ("ignore", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\(\s*_\s*:", "catch (_: ...) ignores exception"),
                 ],
             ),
             (
@@ -217,7 +234,6 @@ impl RulePack for ErrorSwallowingRulePack {
                 &[
                     ("catch", r"\b{OP}\w*\b[^\n]{0,40}catch\s*(?:\([^)]*\))?\s*\{\s*\}", "empty catch swallows exception"),
                     ("_ =", r"\b_\s*=\s*[^\n]{0,30}\b{OP}\w*\s*\(", "discard _ = drops Task/error"),
-                    ("continuewith", r"\b{OP}\w*\b[^\n]{0,40}\.ContinueWith\s*\(", "ContinueWith without fault check"),
                     ("catch (exception)", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\(\s*Exception\s*\)", "catch(Exception) discards exception object"),
                 ],
             ),
@@ -226,7 +242,6 @@ impl RulePack for ErrorSwallowingRulePack {
                 &[
                     ("catch", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\(\s*\.\.\.\s*\)\s*\{\s*\}", "empty catch(...) swallows exception"),
                     ("(void)", r"\(\s*void\s*\)\s*[a-zA-Z0-9_.:]*{OP}\w*\s*\(", "(void) cast discards return error"),
-                    ("noexcept", r"\b{OP}\w*\b[^\n]{0,40}noexcept\b", "noexcept swallows/terminates on throw"),
                 ],
             ),
             (
@@ -241,7 +256,6 @@ impl RulePack for ErrorSwallowingRulePack {
                 &[
                     ("try?", r"\btry\?\s+[^\n]{0,30}\b{OP}\w*", "try? discards Swift error"),
                     ("catch", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\{\s*\}", "empty catch swallows Swift error"),
-                    ("_ =", r"\b_\s*=\s*try\?\s+[^\n]{0,20}\b{OP}\w*", "_ = try? drops result and error"),
                 ],
             ),
             (
@@ -249,7 +263,6 @@ impl RulePack for ErrorSwallowingRulePack {
                 &[
                     ("rescue nil", r"\b{OP}\w*\b[^\n]{0,40}\brescue\s+nil\b", "rescue nil swallows error"),
                     ("rescue false", r"\b{OP}\w*\b[^\n]{0,40}\brescue\s+false\b", "rescue false masks error"),
-                    ("rescue exception", r"\b{OP}\w*\b[^\n]{0,40}\brescue\s+Exception\b", "broad rescue Exception"),
                 ],
             ),
             (
@@ -257,7 +270,6 @@ impl RulePack for ErrorSwallowingRulePack {
                 &[
                     ("@", r"@[a-zA-Z0-9_]*{OP}\w*\s*\(", "@ operator suppresses PHP error"),
                     ("catch", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\([^)]+\)\s*\{\s*\}", "empty catch swallows PHP exception"),
-                    ("error_reporting(0)", r"\b{OP}\w*\b[^\n]{0,40}error_reporting\s*\(\s*0\s*\)", "error_reporting(0) silences failure"),
                 ],
             ),
             (
@@ -265,8 +277,6 @@ impl RulePack for ErrorSwallowingRulePack {
                 &[
                     ("2>/dev/null", r"\b{OP}\w*\b[^\n]{0,40}2>\s*/dev/null", "2>/dev/null hides stderr"),
                     ("|| true", r"\b{OP}\w*\b[^\n]{0,40}\|\|\s*true\b", "|| true masks non-zero exit"),
-                    ("|| :", r"\b{OP}\w*\b[^\n]{0,40}\|\|\s*:", "|| : masks non-zero exit"),
-                    ("&>/dev/null", r"\b{OP}\w*\b[^\n]{0,40}&>\s*/dev/null", "&>/dev/null hides all output"),
                 ],
             ),
             (
@@ -274,14 +284,12 @@ impl RulePack for ErrorSwallowingRulePack {
                 &[
                     ("catch {}", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\{\s*\}", "Zig catch {} swallows error"),
                     ("catch unreachable", r"\b{OP}\w*\b[^\n]{0,40}catch\s+unreachable\b", "Zig catch unreachable"),
-                    ("catch return", r"\b{OP}\w*\b[^\n]{0,40}catch\s+return\s*;", "Zig catch return drops error"),
                 ],
             ),
             (
                 LangGroup::Dart,
                 &[
                     ("catch", r"\b{OP}\w*\b[^\n]{0,40}catch\s*\([^)]*\)\s*\{\s*\}", "Dart empty catch swallows error"),
-                    ("catcherror", r"\b{OP}\w*\b[^\n]{0,40}\.catchError\s*\(\s*\([^)]*\)\s*=>\s*null", "Dart catchError(=> null) swallows Future error"),
                     ("unawaited", r"\bunawaited\s*\([^\n]{0,30}\b{OP}\w*", "Dart unawaited() drops unhandled Future error"),
                 ],
             ),
@@ -328,7 +336,7 @@ impl RulePack for ErrorSwallowingRulePack {
             }
         }
 
-        // Matrix 2: Generic error-swallowing across ALL remaining code languages x error nouns
+        // Matrix 2: Generic error-swallowing INTERLEAVED across ALL 40 languages!
         let err_nouns = [
             "err", "error", "exc", "exception", "fault", "failure", "panic", "reject", "rejection",
             "status", "errno", "rc", "res", "result", "outcome", "cause", "reason", "throwable",
@@ -337,7 +345,7 @@ impl RulePack for ErrorSwallowingRulePack {
             "encodeError", "fileError", "httpError", "rpcError", "ipcError", "sqlError",
             "tlsError", "sslError", "cryptoError", "jsonError", "yamlError", "xmlError",
         ];
-        let generic_swallow_shapes: &[(&str, &str, &str)] = &[
+        let generic_swallow_shapes: &[SwallowTemplate] = &[
             ("catch", r"catch\s*\([^\n]{0,20}\b{N}\b[^\n]{0,10}\)\s*\{\s*\}", "empty catch block"),
             ("ignore", r"\b{N}\b[^\n]{0,30}\bignore\b", "explicitly ignores error"),
             ("swallow", r"\b{N}\b[^\n]{0,30}\bswallow\b", "explicitly swallows error"),
@@ -355,13 +363,13 @@ impl RulePack for ErrorSwallowingRulePack {
             ("|| true", r"\b{N}\b[^\n]{0,30}\|\|\s*true\b", "masks error with || true"),
         ];
 
-        for lg in LangGroup::ALL_CODE {
-            for noun in err_nouns {
-                let tok = noun.to_ascii_lowercase();
-                for (mc, tmpl, desc) in generic_swallow_shapes {
-                    let pat = tmpl.replace("{N}", noun);
+        for noun in err_nouns {
+            let tok = noun.to_ascii_lowercase();
+            for (mc, tmpl, desc) in generic_swallow_shapes {
+                let pat = tmpl.replace("{N}", noun);
+                for lg in LangGroup::ALL_CODE {
                     let msg = format!("[{}] {noun}: {desc}", lg.as_str());
-                    if !add(Severity::Medium, lg, IndexKind::Word, &tok, mc, pat, true, msg) {
+                    if !add(Severity::Medium, lg, IndexKind::Word, &tok, mc, pat.clone(), true, msg) {
                         return out;
                     }
                 }

@@ -1,10 +1,10 @@
 [package]
 name = "anvarea"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Bounded-memory 120,000-pattern multi-language static audit framework for logic bugs, code flaws, error swallowing, linter/compiler suppressions (#[allow]), security, performance, and text/i18n"
+description = "Bounded-memory 160,000-pattern multi-language static & security audit framework with CLI, SARIF, MCP server, and modernized GUI"
 license = "MIT"
-keywords = ["static-analysis", "linter", "regex", "security", "audit"]
+keywords = ["static-analysis", "linter", "regex", "mcp", "security"]
 categories = ["development-tools", "command-line-utilities"]
 
 [lib]

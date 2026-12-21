@@ -1,6 +1,11 @@
-use crate::model::{Category, IndexKind, LangGroup, Rule, Severity, Tier, EXPANDED_PER_CATEGORY};
-use crate::rules::{dedupe_key, make_rule, push_unique, RulePack};
+use crate::model::{
+    Category, IndexKind, LangGroup, LineScope, Rule, Severity, Tier, EXPANDED_PER_CATEGORY,
+};
+use crate::rules::{dedupe_key, push_unique, RulePack, RuleSpec};
 use rustc_hash::FxHashSet;
+
+type DirectiveDef = (&'static str, &'static str, &'static str);
+type LangDirectiveMatrix = (LangGroup, &'static [DirectiveDef], &'static [&'static str]);
 
 pub struct SuppressionsRulePack;
 
@@ -21,20 +26,22 @@ impl RulePack for SuppressionsRulePack {
                  pat: &str,
                  ci: bool,
                  msg: &str| {
-            make_rule(
-                format!("SUP-CORE-{n:03}"),
-                c,
-                Tier::Core,
-                sev,
-                lg,
-                ik,
-                key,
-                mc,
-                ex,
-                pat.to_string(),
-                ci,
-                msg.to_string(),
-            )
+            RuleSpec {
+                id: format!("SUP-CORE-{n:03}"),
+                category: c,
+                tier: Tier::Core,
+                severity: sev,
+                lang_group: lg,
+                index_kind: ik,
+                index_key: key,
+                must_contain: mc,
+                exclude_substrings: ex,
+                scope: LineScope::AllLines,
+                pattern: pat.to_string(),
+                case_insensitive: ci,
+                message: msg.to_string(),
+            }
+            .build()
         };
 
         vec![
@@ -112,7 +119,22 @@ impl RulePack for SuppressionsRulePack {
                 &mut out,
                 &mut seen,
                 EXPANDED_PER_CATEGORY,
-                make_rule(id, c, Tier::Expanded, sev, lg, ik, key, mc, &[], pat, ci, msg),
+                RuleSpec {
+                    id,
+                    category: c,
+                    tier: Tier::Expanded,
+                    severity: sev,
+                    lang_group: lg,
+                    index_kind: ik,
+                    index_key: key,
+                    must_contain: mc,
+                    exclude_substrings: &[],
+                    scope: LineScope::AllLines,
+                    pattern: pat,
+                    case_insensitive: ci,
+                    message: msg,
+                }
+                .build(),
             )
         };
 
@@ -129,25 +151,26 @@ impl RulePack for SuppressionsRulePack {
             "arithmetic_overflow", "unconditional_recursion", "while_true", "improper_ctypes",
             "improper_ctypes_definitions", "invalid_value", "unaligned_references",
             "mutable_transmutes", "transmute_null_to_fn", "ambiguous_glob_reexports",
-            "clashing_extern_declarations", "confusable_idents", "const_err", "dangling_pointers_from_temporaries",
-            "drop_bounds", "dropping_references", "forgetting_references", "function_item_references",
-            "hidden_glob_reexports", "incomplete_features", "internal_features", "invalid_nan_comparisons",
+            "clashing_extern_declarations", "confusable_idents", "const_err",
+            "dangling_pointers_from_temporaries", "drop_bounds", "dropping_references",
+            "forgetting_references", "function_item_references", "hidden_glob_reexports",
+            "incomplete_features", "internal_features", "invalid_nan_comparisons",
             "irrefutable_let_patterns", "late_bound_lifetime_arguments", "legacy_derive_helpers",
             "macro_use_extern_crate", "meta_variable_misuse", "mixed_script_confusables",
             "noop_method_call", "opaque_hidden_inferred_bound", "overlapping_range_endpoints",
             "path_statements", "private_interfaces", "private_bounds", "redundant_imports",
             "redundant_lifetimes", "redundant_semicolons", "semicolon_in_expressions_from_macros",
             "single_use_lifetimes", "suspicious_double_ref_op", "trivial_bounds", "trivial_casts",
-            "trivial_numeric_casts", "type_alias_bounds", "uncommon_codepoints", "unconditional_panic",
-            "unknown_lints", "unnameable_test_items", "unpredictable_function_pointer_comparisons",
-            "variant_size_differences",
-            // Clippy lints
+            "trivial_numeric_casts", "type_alias_bounds", "uncommon_codepoints",
+            "unconditional_panic", "unknown_lints", "unnameable_test_items",
+            "unpredictable_function_pointer_comparisons", "variant_size_differences",
             "clippy::all", "clippy::pedantic", "clippy::nursery", "clippy::restriction",
             "clippy::correctness", "clippy::suspicious", "clippy::complexity", "clippy::perf",
             "clippy::style", "clippy::cargo", "clippy::unwrap_used", "clippy::expect_used",
             "clippy::panic", "clippy::todo", "clippy::unimplemented", "clippy::unreachable",
-            "clippy::indexing_slicing", "clippy::integer_division", "clippy::arithmetic_side_effects",
-            "clippy::as_conversions", "clippy::cast_possible_truncation", "clippy::cast_sign_loss",
+            "clippy::indexing_slicing", "clippy::integer_division",
+            "clippy::arithmetic_side_effects", "clippy::as_conversions",
+            "clippy::cast_possible_truncation", "clippy::cast_sign_loss",
             "clippy::cast_possible_wrap", "clippy::cast_precision_loss", "clippy::cast_lossless",
             "clippy::cast_ptr_alignment", "clippy::ptr_as_ptr", "clippy::transmute_ptr_to_ptr",
             "clippy::undocumented_unsafe_blocks", "clippy::multiple_unsafe_ops_per_block",
@@ -162,20 +185,21 @@ impl RulePack for SuppressionsRulePack {
             "clippy::future_not_send", "clippy::mutex_atomic", "clippy::mutex_integer",
             "clippy::rc_mutex", "clippy::let_underscore_future", "clippy::let_underscore_lock",
             "clippy::let_underscore_must_use", "clippy::map_err_ignore", "clippy::result_unit_err",
-            "clippy::missing_errors_doc", "clippy::missing_panics_doc", "clippy::missing_safety_doc",
-            "clippy::float_cmp", "clippy::float_equality_without_abs", "clippy::eq_op",
-            "clippy::erasing_op", "clippy::almost_swapped", "clippy::bad_bit_mask",
-            "clippy::bool_comparison", "clippy::collapsible_if", "clippy::if_same_then_else",
-            "clippy::ifs_same_cond", "clippy::logic_bug", "clippy::never_loop",
-            "clippy::overly_complex_bool_expr", "clippy::reversed_empty_ranges",
-            "clippy::self_assignment", "clippy::suspicious_arithmetic_impl",
-            "clippy::suspicious_assignment_formatting", "clippy::suspicious_else_formatting",
-            "clippy::suspicious_open_options", "clippy::suspicious_operation_groupings",
-            "clippy::wrong_self_convention", "clippy::zero_divided_by_zero",
-            "clippy::module_inception", "clippy::module_name_repetitions",
-            "clippy::wildcard_imports", "clippy::enum_glob_use", "clippy::shadow_reuse",
-            "clippy::shadow_same", "clippy::shadow_unrelated", "clippy::str_to_string",
-            "clippy::string_add", "clippy::format_push_string", "clippy::inefficient_to_string",
+            "clippy::missing_errors_doc", "clippy::missing_panics_doc",
+            "clippy::missing_safety_doc", "clippy::float_cmp",
+            "clippy::float_equality_without_abs", "clippy::eq_op", "clippy::erasing_op",
+            "clippy::almost_swapped", "clippy::bad_bit_mask", "clippy::bool_comparison",
+            "clippy::collapsible_if", "clippy::if_same_then_else", "clippy::ifs_same_cond",
+            "clippy::logic_bug", "clippy::never_loop", "clippy::overly_complex_bool_expr",
+            "clippy::reversed_empty_ranges", "clippy::self_assignment",
+            "clippy::suspicious_arithmetic_impl", "clippy::suspicious_assignment_formatting",
+            "clippy::suspicious_else_formatting", "clippy::suspicious_open_options",
+            "clippy::suspicious_operation_groupings", "clippy::wrong_self_convention",
+            "clippy::zero_divided_by_zero", "clippy::module_inception",
+            "clippy::module_name_repetitions", "clippy::wildcard_imports",
+            "clippy::enum_glob_use", "clippy::shadow_reuse", "clippy::shadow_same",
+            "clippy::shadow_unrelated", "clippy::str_to_string", "clippy::string_add",
+            "clippy::format_push_string", "clippy::inefficient_to_string",
             "clippy::iter_kv_map", "clippy::manual_memcpy", "clippy::needless_pass_by_value",
             "clippy::trivially_copy_pass_by_ref", "clippy::unnecessary_wraps",
             "clippy::unused_async", "clippy::unused_self", "clippy::disallowed_methods",
@@ -199,7 +223,7 @@ impl RulePack for SuppressionsRulePack {
         }
 
         // Matrix 2: Every-language linter/compiler/security suppression directives x specific rules
-        let lang_directives: Vec<(LangGroup, &[(&str, &str, &str)], &[&str])> = vec![
+        let lang_directives: Vec<LangDirectiveMatrix> = vec![
             (
                 LangGroup::Ts,
                 &[
@@ -289,7 +313,7 @@ impl RulePack for SuppressionsRulePack {
                     "contextcheck", "noctx", "gocyclo", "cyclop", "funlen", "gocognit", "nestif",
                     "exhaustive", "forcetypeassert", "nilnil", "prealloc", "unparam", "unconvert",
                     "goconst", "gocritic", "revive", "stylecheck", "exportloopref", "copyloopvar",
-                    "durationcheck", "makezero", "nilnesserr", "reassign", "rowserrcheck",
+                    "durationcheck", "makezero", "nilnesserr", "reassign",
                     "G101", "G102", "G103", "G104", "G106", "G107", "G108", "G109", "G110", "G112",
                     "G114", "G201", "G202", "G203", "G204", "G301", "G302", "G304", "G305", "G306",
                     "G307", "G401", "G402", "G404", "G501", "G505", "G601", "all",
@@ -307,8 +331,7 @@ impl RulePack for SuppressionsRulePack {
                     "varargs", "removal", "restricted", "ConstantConditions", "DataFlowIssue",
                     "NullPointerException", "ResultOfMethodCallIgnored", "EmptyCatchBlock",
                     "CatchMayIgnoreException", "ThrowablePrintedToSystemOut", "BusyWait",
-                    "SynchronizationOnLocalVariableOrMethodParameter", "SqlNoDataSourceInspection",
-                    "Security", "Injection", "HardcodedPassword", "InsecureCrypto",
+                    "SqlNoDataSourceInspection", "Security", "Injection", "HardcodedPassword",
                 ],
             ),
             (
@@ -324,8 +347,7 @@ impl RulePack for SuppressionsRulePack {
                     "EXPERIMENTAL_API_USAGE", "DELICATE_COROUTINES_API", "TooGenericExceptionCaught",
                     "SwallowedException", "EmptyCatchBlock", "MagicNumber", "ComplexMethod",
                     "LongMethod", "NestedBlockDepth", "UnsafeCallOnNullableType", "GlobalCoroutineUsage",
-                    "HardcodedStringLiteral", "SetJavaScriptEnabled", "TrustAllX509TrustManager",
-                    "AllowAllHostnameVerifier", "JavascriptInterface", "WorldReadableFiles",
+                    "SetJavaScriptEnabled", "TrustAllX509TrustManager", "AllowAllHostnameVerifier",
                 ],
             ),
             (
@@ -366,26 +388,8 @@ impl RulePack for SuppressionsRulePack {
                 ],
             ),
             (
-                LangGroup::C,
-                &[
-                    ("diagnostic ignored", r"#pragma\s+(?:GCC|clang)\s+diagnostic\s+ignored[^\n]*", "C diagnostic ignored"),
-                    ("nolint", r"//\s*NOLINT(?:NEXTLINE)?[^\n]*", "C clang-tidy NOLINT"),
-                ],
-                &[
-                    "-Wall", "-Wextra", "-Werror", "-Wunused", "-Wsign-compare", "-Wconversion",
-                    "-Wshadow", "-Wuninitialized", "-Wformat", "-Wformat-security",
-                    "-Wdeprecated-declarations", "-Wstrict-aliasing", "-Wnull-dereference",
-                    "-Warray-bounds", "-Wstringop-overflow", "-Wuse-after-free", "-Wreturn-type",
-                    "-Wswitch", "-Wimplicit-fallthrough", "-Wpointer-sign", "-Wint-conversion",
-                    "-Wimplicit-function-declaration", "-Wdiscarded-qualifiers", "bugprone-",
-                    "cert-", "clang-analyzer-", "security.",
-                ],
-            ),
-            (
                 LangGroup::Shell,
-                &[
-                    ("shellcheck disable=", r"#\s*shellcheck\s+disable=[^\n]*", "ShellCheck disable"),
-                ],
+                &[("shellcheck disable=", r"#\s*shellcheck\s+disable=[^\n]*", "ShellCheck disable")],
                 &[
                     "SC1090", "SC1091", "SC2001", "SC2002", "SC2006", "SC2012", "SC2015", "SC2016",
                     "SC2027", "SC2034", "SC2035", "SC2044", "SC2046", "SC2048", "SC2053", "SC2064",
@@ -402,12 +406,9 @@ impl RulePack for SuppressionsRulePack {
                 ],
                 &[
                     "all", "Security/Eval", "Security/Open", "Security/YAMLLoad", "Security/MarshalLoad",
-                    "Security/JSONLoad", "Security/IoMethods", "Lint/SuppressedException",
-                    "Lint/RescueException", "Lint/UnusedMethodArgument", "Lint/UnusedBlockArgument",
+                    "Lint/SuppressedException", "Lint/RescueException", "Lint/UnusedMethodArgument",
                     "Lint/ShadowingOuterLocalVariable", "Lint/AssignmentInCondition", "Lint/Debugger",
-                    "Lint/DuplicateBranch", "Lint/DuplicateConditions", "Lint/UnreachableCode",
-                    "Metrics/AbcSize", "Metrics/CyclomaticComplexity", "Metrics/MethodLength",
-                    "Metrics/PerceivedComplexity", "Style/RescueModifier", "Style/EvalWithLocation",
+                    "Lint/DuplicateBranch", "Lint/UnreachableCode", "Metrics/CyclomaticComplexity",
                 ],
             ),
             (
@@ -418,26 +419,17 @@ impl RulePack for SuppressionsRulePack {
                     ("phpcs:ignore", r"phpcs:ignore[^\n]*", "PHPCS ignore"),
                 ],
                 &[
-                    "MixedAssignment", "MixedArgument", "MixedReturnStatement", "PossiblyNullReference",
-                    "PossiblyUndefinedVariable", "InvalidArgument", "InvalidReturnType",
-                    "TaintedInput", "TaintedSql", "TaintedHtml", "TaintedShell", "TaintedFile",
-                    "TaintedEval", "TaintedUnserialize", "Generic.CodeAnalysis.EmptyStatement",
-                    "Squiz.PHP.Eval", "WordPress.DB.PreparedSQL", "WordPress.Security.EscapeOutput",
-                    "WordPress.Security.NonceVerification", "argument.type", "return.type",
-                    "method.notFound", "property.notFound", "offsetAccess.notFound",
+                    "MixedAssignment", "MixedArgument", "PossiblyNullReference", "TaintedInput",
+                    "TaintedSql", "TaintedHtml", "TaintedShell", "TaintedEval", "TaintedUnserialize",
+                    "argument.type", "return.type", "method.notFound",
                 ],
             ),
             (
                 LangGroup::Swift,
+                &[("swiftlint:disable", r"//\s*swiftlint:disable[^\n]*", "SwiftLint disable")],
                 &[
-                    ("swiftlint:disable", r"//\s*swiftlint:disable[^\n]*", "SwiftLint disable"),
-                ],
-                &[
-                    "all", "force_cast", "force_try", "force_unwrapping", "implicitly_unwrapped_optional",
-                    "cyclomatic_complexity", "function_body_length", "type_body_length",
-                    "file_length", "nesting", "unused_closure_parameter", "unused_optional_binding",
-                    "weak_delegate", "unowned_variable_capture", "discarded_notification_center_observer",
-                    "block_based_kvo", "class_delegate_protocol", "deployment_target", "todo",
+                    "all", "force_cast", "force_try", "force_unwrapping", "cyclomatic_complexity",
+                    "unused_closure_parameter", "weak_delegate", "unowned_variable_capture", "todo",
                 ],
             ),
             (
@@ -448,10 +440,8 @@ impl RulePack for SuppressionsRulePack {
                 ],
                 &[
                     "avoid_catches_without_on_clauses", "empty_catches", "unawaited_futures",
-                    "cancel_subscriptions", "close_sinks", "avoid_dynamic_calls", "invalid_use_of_protected_member",
-                    "deprecated_member_use", "unused_local_variable", "unused_element", "unused_import",
-                    "dead_code", "must_be_immutable", "use_build_context_synchronously",
-                    "avoid_print", "avoid_web_libraries_in_flutter", "unsafe_html", "all",
+                    "cancel_subscriptions", "close_sinks", "avoid_dynamic_calls", "dead_code",
+                    "use_build_context_synchronously", "avoid_print", "unsafe_html", "all",
                 ],
             ),
             (
@@ -461,11 +451,9 @@ impl RulePack for SuppressionsRulePack {
                     ("slither-disable", r"//\s*slither-disable[^\n]*", "Slither security disable"),
                 ],
                 &[
-                    "reentrancy-eth", "reentrancy-no-eth", "reentrancy-benign", "unchecked-transfer",
-                    "unchecked-lowlevel", "unchecked-send", "tx-origin", "suicidal", "controlled-delegatecall",
-                    "arbitrary-send-eth", "weak-prng", "timestamp", "locked-ether", "divide-before-multiply",
-                    "avoid-low-level-calls", "avoid-tx-origin", "avoid-call-value", "no-inline-assembly",
-                    "not-rely-on-time", "check-send-result", "compiler-version",
+                    "reentrancy-eth", "unchecked-transfer", "unchecked-lowlevel", "tx-origin",
+                    "suicidal", "controlled-delegatecall", "arbitrary-send-eth", "weak-prng",
+                    "no-inline-assembly", "check-send-result",
                 ],
             ),
         ];
@@ -489,7 +477,7 @@ impl RulePack for SuppressionsRulePack {
             }
         }
 
-        // Matrix 3: Cross-language universal suppression comments & pragmas across ALL 38 code languages
+        // Matrix 3: Universal suppression directives across ALL 40 languages (interleaved!)
         let universal_suppressions: &[(&str, &str, &str, &str)] = &[
             ("allow", "#[allow(", r"#!?\s*\[\s*allow\s*\(", "Attribute #[allow(...)] warning suppression"),
             ("allow", "allow(", r"\ballow\s*\(\s*(?:warnings|dead_code|unused|clippy|all)", "Allow-list diagnostic suppression"),
@@ -516,17 +504,12 @@ impl RulePack for SuppressionsRulePack {
             ("checkov", "checkov:skip", r"checkov:skip", "Checkov scanner suppression"),
             ("tfsec", "tfsec:ignore", r"tfsec:ignore", "tfsec scanner suppression"),
             ("snyk", "snyk-ignore", r"snyk[-_]ignore", "Snyk security ignore"),
-            ("gosec", "gosec", r"gosec\b[^\n]{0,20}ignore", "Gosec ignore directive"),
-            ("bandit", "bandit", r"bandit\b[^\n]{0,20}ignore", "Bandit ignore directive"),
             ("cover", "no cover", r"pragma\s*:\s*no\s+cover", "Coverage exclusion pragma"),
             ("istanbul", "istanbul ignore", r"istanbul\s+ignore", "Istanbul coverage exclusion"),
             ("c8", "c8 ignore", r"c8\s+ignore", "c8 coverage exclusion"),
             ("v8", "v8 ignore", r"v8\s+ignore", "V8 coverage exclusion"),
-            ("grcov", "grcov-excl", r"grcov-excl", "grcov coverage exclusion"),
-            ("lcov", "lcov_excl", r"LCOV_EXCL_", "LCOV coverage exclusion"),
             ("unchecked", "unchecked", r"\bunchecked\s*\{", "Unchecked arithmetic/safety block"),
             ("unsafe", "unsafe", r"\bunsafe\s*\{", "Unsafe block bypassing compiler memory safety"),
-            ("deprecated", "deprecated", r"deprecated[^\n]{0,20}(?:ignore|allow|suppress)", "Suppressed deprecation warning"),
             ("ts", "@ts-ignore", r"@ts-ignore\b", "TypeScript @ts-ignore"),
             ("ts", "@ts-nocheck", r"@ts-nocheck\b", "TypeScript @ts-nocheck"),
             ("ts", "@ts-expect-error", r"@ts-expect-error\b", "TypeScript @ts-expect-error"),
@@ -535,15 +518,20 @@ impl RulePack for SuppressionsRulePack {
             ("oxlint", "oxlint-disable", r"oxlint-disable\b", "Oxlint disable"),
             ("prettier", "prettier-ignore", r"prettier-ignore\b", "Prettier ignore"),
             ("rustfmt", "rustfmt::skip", r"rustfmt::skip\b", "rustfmt::skip directive"),
-            ("fmt", "fmt: off", r"#\s*fmt:\s*off\b", "Black/Ruff formatter disable"),
             ("stylelint", "stylelint-disable", r"stylelint-disable\b", "Stylelint disable"),
-            ("markdownlint", "markdownlint-disable", r"markdownlint-disable\b", "Markdownlint disable"),
-            ("cspell", "cspell:disable", r"cspell:disable\b", "Spellchecker disable"),
             ("hadolint", "hadolint ignore", r"hadolint\s+ignore=", "Hadolint ignore"),
             ("shellcheck", "shellcheck disable", r"shellcheck\s+disable=", "ShellCheck disable"),
         ];
 
-        // Context scopes where suppressions are especially risky (auth, crypto, sql, ffi, unsafe, io, net, etc.)
+        for (tok, mc, pat_base, desc) in universal_suppressions {
+            for lg in LangGroup::ALL_CODE {
+                if !add(Severity::Medium, lg, IndexKind::Word, tok, mc, (*pat_base).to_string(), true, format!("[{}] {desc}", lg.as_str())) {
+                    return out;
+                }
+            }
+        }
+
+        // Matrix 4: Risky context x suppression directive INTERLEAVED across ALL 40 languages!
         let risky_contexts = [
             "auth", "token", "secret", "password", "crypto", "hash", "sign", "verify", "tls",
             "ssl", "cert", "jwt", "oauth", "session", "cookie", "csrf", "cors", "sql", "query",
@@ -553,37 +541,30 @@ impl RulePack for SuppressionsRulePack {
             "async", "await", "parse", "decode", "deserialize", "render", "html", "script",
         ];
 
-        for lg in LangGroup::ALL_CODE {
-            for (tok, mc, pat_base, desc) in universal_suppressions {
-                if !add(Severity::Medium, lg, IndexKind::Word, tok, mc, (*pat_base).to_string(), true, format!("[{}] {desc}", lg.as_str())) {
-                    return out;
-                }
-            }
-        }
+        let sup_forms: &[DirectiveDef] = &[
+            ("allow(", r"#!?\s*\[\s*allow\s*\(", "#[allow(...)]"),
+            ("eslint-disable", r"eslint-disable", "eslint-disable"),
+            ("@ts-ignore", r"@ts-ignore", "@ts-ignore"),
+            ("@ts-expect-error", r"@ts-expect-error", "@ts-expect-error"),
+            ("noqa", r"#\s*noqa", "# noqa"),
+            ("type: ignore", r"type\s*:\s*ignore", "type: ignore"),
+            ("nolint", r"//\s*nolint", "//nolint"),
+            ("nosec", r"nosec", "nosec"),
+            ("nosonar", r"NOSONAR", "NOSONAR"),
+            ("nosemgrep", r"nosemgrep", "nosemgrep"),
+            ("suppress", r"@?Suppress", "Suppress"),
+            ("warning disable", r"warning\s+(?:disable|\(disable)", "warning disable"),
+            ("diagnostic ignored", r"diagnostic\s+ignored", "diagnostic ignored"),
+            ("shellcheck disable", r"shellcheck\s+disable", "shellcheck disable"),
+            ("rubocop:disable", r"rubocop:disable", "rubocop:disable"),
+        ];
 
-        // Matrix 4: Risky context x suppression directive combinations across every language
-        for lg in LangGroup::ALL_CODE {
-            for ctx in risky_contexts {
-                for (sup_mc, sup_re, sup_desc) in [
-                    ("allow(", r"#!?\s*\[\s*allow\s*\(", "#[allow(...)]"),
-                    ("eslint-disable", r"eslint-disable", "eslint-disable"),
-                    ("@ts-ignore", r"@ts-ignore", "@ts-ignore"),
-                    ("@ts-expect-error", r"@ts-expect-error", "@ts-expect-error"),
-                    ("noqa", r"#\s*noqa", "# noqa"),
-                    ("type: ignore", r"type\s*:\s*ignore", "type: ignore"),
-                    ("nolint", r"//\s*nolint", "//nolint"),
-                    ("nosec", r"nosec", "nosec"),
-                    ("nosonar", r"NOSONAR", "NOSONAR"),
-                    ("nosemgrep", r"nosemgrep", "nosemgrep"),
-                    ("suppress", r"@?Suppress", "Suppress"),
-                    ("warning disable", r"warning\s+(?:disable|\(disable)", "warning disable"),
-                    ("diagnostic ignored", r"diagnostic\s+ignored", "diagnostic ignored"),
-                    ("shellcheck disable", r"shellcheck\s+disable", "shellcheck disable"),
-                    ("rubocop:disable", r"rubocop:disable", "rubocop:disable"),
-                ] {
-                    let pat = format!(r"{sup_re}[^\n]{{0,60}}\b{ctx}\b|\b{ctx}\b[^\n]{{0,60}}{sup_re}");
+        for ctx in risky_contexts {
+            for (sup_mc, sup_re, sup_desc) in sup_forms {
+                let pat = format!(r"{sup_re}[^\n]{{0,60}}\b{ctx}\b|\b{ctx}\b[^\n]{{0,60}}{sup_re}");
+                for lg in LangGroup::ALL_CODE {
                     let msg = format!("[{}] {sup_desc} suppression in sensitive '{ctx}' context", lg.as_str());
-                    if !add(Severity::High, lg, IndexKind::Word, ctx, sup_mc, pat, true, msg) {
+                    if !add(Severity::High, lg, IndexKind::Word, ctx, sup_mc, pat.clone(), true, msg) {
                         return out;
                     }
                 }

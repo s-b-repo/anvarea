@@ -1,6 +1,11 @@
-use crate::model::{Category, IndexKind, LangGroup, Rule, Severity, Tier, EXPANDED_PER_CATEGORY};
-use crate::rules::{dedupe_key, make_rule, push_unique, RulePack};
+use crate::model::{
+    Category, IndexKind, LangGroup, LineScope, Rule, Severity, Tier, EXPANDED_PER_CATEGORY,
+};
+use crate::rules::{dedupe_key, push_unique, RulePack, RuleSpec};
 use rustc_hash::FxHashSet;
+
+type FlawTemplate = (&'static str, &'static str, &'static str);
+type LangFlawMatrix = (LangGroup, &'static [&'static str], &'static [FlawTemplate]);
 
 pub struct LogicBugsRulePack;
 
@@ -21,20 +26,22 @@ impl RulePack for LogicBugsRulePack {
                  pat: &str,
                  ci: bool,
                  msg: &str| {
-            make_rule(
-                format!("LOG-CORE-{n:03}"),
-                c,
-                Tier::Core,
-                sev,
-                lg,
-                ik,
-                key,
-                mc,
-                ex,
-                pat.to_string(),
-                ci,
-                msg.to_string(),
-            )
+            RuleSpec {
+                id: format!("LOG-CORE-{n:03}"),
+                category: c,
+                tier: Tier::Core,
+                severity: sev,
+                lang_group: lg,
+                index_kind: ik,
+                index_key: key,
+                must_contain: mc,
+                exclude_substrings: ex,
+                scope: LineScope::CodeOnly,
+                pattern: pat.to_string(),
+                case_insensitive: ci,
+                message: msg.to_string(),
+            }
+            .build()
         };
 
         vec![
@@ -113,68 +120,27 @@ impl RulePack for LogicBugsRulePack {
                 &mut out,
                 &mut seen,
                 EXPANDED_PER_CATEGORY,
-                make_rule(id, c, Tier::Expanded, sev, lg, ik, key, mc, ex, pat, ci, msg),
+                RuleSpec {
+                    id,
+                    category: c,
+                    tier: Tier::Expanded,
+                    severity: sev,
+                    lang_group: lg,
+                    index_kind: ik,
+                    index_key: key,
+                    must_contain: mc,
+                    exclude_substrings: ex,
+                    scope: LineScope::CodeOnly,
+                    pattern: pat,
+                    case_insensitive: ci,
+                    message: msg,
+                }
+                .build(),
             )
         };
 
-        // Matrix 1: Universal logic flaws across ALL 38 code languages x common domain identifiers
-        let vars = [
-            "index", "idx", "count", "len", "length", "size", "offset", "limit", "cursor", "page",
-            "total", "amount", "balance", "price", "rate", "ratio", "score", "weight", "timeout",
-            "delay", "retry", "attempt", "status", "code", "state", "flag", "mode", "level",
-            "port", "host", "path", "file", "data", "body", "payload", "result", "value", "item",
-            "entry", "node", "user", "token", "session", "cache", "queue", "buffer", "chunk",
-            "frame", "delta", "time", "timestamp", "date", "lock", "mutex", "handle", "stream",
-        ];
-
-        // Dual-literal: index_key = var, must_contain = flaw's distinctive second token!
-        let universal_flaws: &[(&str, &[&str], &str, &str)] = &[
-            ("=== nan", &[], r"\b{V}\w*\s*(?:===?|!==?)\s*NaN\b", "direct NaN equality is always false"),
-            ("== null", &["==="], r"\b{V}\w*\s*==\s*null\b", "loose == null comparison"),
-            ("!= null", &["!=="], r"\b{V}\w*\s*!=\s*null\b", "loose != null comparison"),
-            ("== undefined", &["==="], r"\b{V}\w*\s*==\s*undefined\b", "loose == undefined comparison"),
-            ("[-1]", &[], r"\b{V}\w*\[\s*-1\s*\]", "negative index [-1] boundary flaw"),
-            (".unwrap()", &[], r"\b{V}\w*[^\n]{0,30}\.unwrap\s*\(\s*\)", "unchecked .unwrap() panic risk"),
-            (".expect(", &[], r"\b{V}\w*[^\n]{0,30}\.expect\s*\(", "unchecked .expect() panic risk"),
-            ("as any", &[], r"\b{V}\w*[^\n]{0,30}\bas\s+any\b", "unsafe as any cast"),
-            ("as unknown as", &[], r"\b{V}\w*[^\n]{0,30}\bas\s+unknown\s+as\b", "unsafe double cast"),
-            ("!.", &[], r"\b{V}\w*!\.", "non-null assertion (!.)"),
-            ("!!", &[], r"\b{V}\w*!!", "force non-null assertion (!!)"),
-            ("try!", &[], r"\btry!\s+[^\n]{0,25}\b{V}\w*", "force try! crash"),
-            ("as!", &[], r"\b{V}\w*\s+as!\s+", "force cast as! crash"),
-            (".result", &[], r"\b{V}\w*\.Result\b", "blocking .Result deadlock"),
-            (".wait(", &[], r"\b{V}\w*\.Wait\s*\(", "blocking .Wait() deadlock"),
-            ("parseint(", &[], r"\bparseInt\s*\(\s*{V}\w*\s*\)", "radix-less parseInt()"),
-            (".sort()", &[], r"\b{V}\w*\.sort\s*\(\s*\)", "comparator-less .sort()"),
-            ("new date(", &[], r"\b{V}\w*[^\n]{0,25}new\s+Date\s*\(", "raw new Date() timezone/parsing flaw"),
-            ("== 0.1", &[], r"\b{V}\w*\s*===?\s*0\.(?:1|2|3|6|7)\b", "exact floating-point equality flaw"),
-            ("<= ", &[], r"<\s*=\s*{V}\w*\.length\b", "off-by-one <= .length bound"),
-            ("todo!", &[], r"\b{V}\w*[^\n]{0,30}todo!\s*\(", "unfinished todo!() panic"),
-            ("panic(", &[], r"\b{V}\w*[^\n]{0,30}\bpanic\s*\(", "runtime panic()"),
-            ("fatalerror(", &[], r"\b{V}\w*[^\n]{0,30}fatalError\s*\(", "unconditional fatalError()"),
-            ("process.exit(", &[], r"\b{V}\w*[^\n]{0,30}process\.exit\s*\(", "abrupt process.exit()"),
-            ("system.exit(", &[], r"\b{V}\w*[^\n]{0,30}System\.exit\s*\(", "abrupt System.exit()"),
-            ("os.exit(", &[], r"\b{V}\w*[^\n]{0,30}os\.Exit\s*\(", "abrupt os.Exit()"),
-            ("debugger", &[], r"\b{V}\w*[^\n]{0,30}\bdebugger\b", "leftover debugger"),
-            ("goto ", &[], r"\b{V}\w*[^\n]{0,30}\bgoto\s+", "spaghetti goto control flow"),
-            ("unsafe ", &[], r"\bunsafe\b[^\n]{0,35}\b{V}\w*", "unsafe block logic audit"),
-            ("transmute", &[], r"\btransmute\b[^\n]{0,35}\b{V}\w*", "unsafe memory transmute"),
-        ];
-
-        // Primary major languages first so every language gets rich coverage
-        let primary_langs = [
-            LangGroup::Rust, LangGroup::Ts, LangGroup::Js, LangGroup::Vue, LangGroup::Python,
-            LangGroup::Go, LangGroup::Java, LangGroup::Kotlin, LangGroup::CSharp, LangGroup::C,
-            LangGroup::Cpp, LangGroup::Swift, LangGroup::Zig, LangGroup::Dart, LangGroup::Ruby,
-            LangGroup::Php, LangGroup::Scala, LangGroup::Solidity, LangGroup::GdScript,
-            LangGroup::Sql, LangGroup::Shell, LangGroup::Lua, LangGroup::Elixir, LangGroup::Haskell,
-            LangGroup::OCaml, LangGroup::Clojure, LangGroup::FSharp, LangGroup::ObjC,
-            LangGroup::Svelte, LangGroup::Astro, LangGroup::Nim, LangGroup::Perl, LangGroup::Erlang,
-            LangGroup::R, LangGroup::Julia, LangGroup::Shader, LangGroup::GraphQl, LangGroup::Iac,
-        ];
-
         // Language-specific logic flaw matrices first (high precision)
-        let specific_flaws: Vec<(LangGroup, &[&str], &[(&str, &str, &str)])> = vec![
+        let specific_flaws: Vec<LangFlawMatrix> = vec![
             (
                 LangGroup::Rust,
                 &["Option", "Result", "Vec", "HashMap", "BTreeMap", "String", "Slice", "Arc", "Mutex", "RwLock", "RefCell", "Cell", "Channel", "Sender", "Receiver", "Future", "Stream", "File", "Path", "Socket", "TcpStream", "Buffer", "Box", "Pin", "AtomicUsize", "Duration", "Instant", "SystemTime", "OsStr", "CString"],
@@ -211,7 +177,7 @@ impl RulePack for LogicBugsRulePack {
             ),
             (
                 LangGroup::Go,
-                &["ctx", "context", "err", "req", "resp", "body", "rows", "tx", "db", "conn", "file", "mu", "mutex", "wg", "ch", "chan", "slice", "map", "wg", "timer", "ticker", "cancel", "buf", "reader", "writer", "client", "server", "http", "json", "time"],
+                &["ctx", "context", "err", "req", "resp", "body", "rows", "tx", "db", "conn", "file", "mu", "mutex", "wg", "ch", "chan", "slice", "map", "timer", "ticker", "cancel", "buf", "reader", "writer", "client", "server", "http", "json", "time"],
                 &[
                     ("go func(", r"\b{T}\b[^\n]{0,45}go\s+func\s*\(", "goroutine closure capture/leak audit"),
                     ("defer ", r"\bfor\b[^\n]{0,30}\b{T}\b[^\n]{0,30}defer\s+", "defer inside loop"),
@@ -254,14 +220,56 @@ impl RulePack for LogicBugsRulePack {
             }
         }
 
-        // Cross-language logic flaw matrix across ALL 38 languages until exact 19,950
-        for lg in primary_langs {
-            for var in vars {
-                let tok = var.to_ascii_lowercase();
-                for (mc, ex, tmpl, desc) in universal_flaws {
-                    let pat = tmpl.replace("{V}", var);
+        // Cross-language logic flaw matrix INTERLEAVED across ALL 40 code languages!
+        let vars = [
+            "index", "idx", "count", "len", "length", "size", "offset", "limit", "cursor", "page",
+            "total", "amount", "balance", "price", "rate", "ratio", "score", "weight", "timeout",
+            "delay", "retry", "attempt", "status", "code", "state", "flag", "mode", "level",
+            "port", "host", "path", "file", "data", "body", "payload", "result", "value", "item",
+            "entry", "node", "user", "token", "session", "cache", "queue", "buffer", "chunk",
+            "frame", "delta", "time", "timestamp", "date", "lock", "mutex", "handle", "stream",
+        ];
+
+        let universal_flaws: &[(&str, &[&str], &str, &str)] = &[
+            ("=== nan", &[], r"\b{V}\w*\s*(?:===?|!==?)\s*NaN\b", "direct NaN equality is always false"),
+            ("== null", &["==="], r"\b{V}\w*\s*==\s*null\b", "loose == null comparison"),
+            ("!= null", &["!=="], r"\b{V}\w*\s*!=\s*null\b", "loose != null comparison"),
+            ("== undefined", &["==="], r"\b{V}\w*\s*==\s*undefined\b", "loose == undefined comparison"),
+            ("[-1]", &[], r"\b{V}\w*\[\s*-1\s*\]", "negative index [-1] boundary flaw"),
+            (".unwrap()", &[], r"\b{V}\w*[^\n]{0,30}\.unwrap\s*\(\s*\)", "unchecked .unwrap() panic risk"),
+            (".expect(", &[], r"\b{V}\w*[^\n]{0,30}\.expect\s*\(", "unchecked .expect() panic risk"),
+            ("as any", &[], r"\b{V}\w*[^\n]{0,30}\bas\s+any\b", "unsafe as any cast"),
+            ("as unknown as", &[], r"\b{V}\w*[^\n]{0,30}\bas\s+unknown\s+as\b", "unsafe double cast"),
+            ("!.", &[], r"\b{V}\w*!\.", "non-null assertion (!.)"),
+            ("!!", &[], r"\b{V}\w*!!", "force non-null assertion (!!)"),
+            ("try!", &[], r"\btry!\s+[^\n]{0,25}\b{V}\w*", "force try! crash"),
+            ("as!", &[], r"\b{V}\w*\s+as!\s+", "force cast as! crash"),
+            (".result", &[], r"\b{V}\w*\.Result\b", "blocking .Result deadlock"),
+            (".wait(", &[], r"\b{V}\w*\.Wait\s*\(", "blocking .Wait() deadlock"),
+            ("parseint(", &[], r"\bparseInt\s*\(\s*{V}\w*\s*\)", "radix-less parseInt()"),
+            (".sort()", &[], r"\b{V}\w*\.sort\s*\(\s*\)", "comparator-less .sort()"),
+            ("new date(", &[], r"\b{V}\w*[^\n]{0,25}new\s+Date\s*\(", "raw new Date() timezone/parsing flaw"),
+            ("== 0.1", &[], r"\b{V}\w*\s*===?\s*0\.(?:1|2|3|6|7)\b", "exact floating-point equality flaw"),
+            ("<= ", &[], r"<\s*=\s*{V}\w*\.length\b", "off-by-one <= .length bound"),
+            ("todo!", &[], r"\b{V}\w*[^\n]{0,30}todo!\s*\(", "unfinished todo!() panic"),
+            ("panic(", &[], r"\b{V}\w*[^\n]{0,30}\bpanic\s*\(", "runtime panic()"),
+            ("fatalerror(", &[], r"\b{V}\w*[^\n]{0,30}fatalError\s*\(", "unconditional fatalError()"),
+            ("process.exit(", &[], r"\b{V}\w*[^\n]{0,30}process\.exit\s*\(", "abrupt process.exit()"),
+            ("system.exit(", &[], r"\b{V}\w*[^\n]{0,30}System\.exit\s*\(", "abrupt System.exit()"),
+            ("os.exit(", &[], r"\b{V}\w*[^\n]{0,30}os\.Exit\s*\(", "abrupt os.Exit()"),
+            ("debugger", &[], r"\b{V}\w*[^\n]{0,30}\bdebugger\b", "leftover debugger"),
+            ("goto ", &[], r"\b{V}\w*[^\n]{0,30}\bgoto\s+", "spaghetti goto control flow"),
+            ("unsafe ", &[], r"\bunsafe\b[^\n]{0,35}\b{V}\w*", "unsafe block logic audit"),
+            ("transmute", &[], r"\btransmute\b[^\n]{0,35}\b{V}\w*", "unsafe memory transmute"),
+        ];
+
+        for var in vars {
+            let tok = var.to_ascii_lowercase();
+            for (mc, ex, tmpl, desc) in universal_flaws {
+                let pat = tmpl.replace("{V}", var);
+                for lg in LangGroup::ALL_CODE {
                     let msg = format!("[{}] {var}: {desc}", lg.as_str());
-                    if !add(Severity::Medium, lg, IndexKind::Word, &tok, mc, ex, pat, false, msg) {
+                    if !add(Severity::Medium, lg, IndexKind::Word, &tok, mc, ex, pat.clone(), false, msg) {
                         return out;
                     }
                 }

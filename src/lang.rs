@@ -1,4 +1,5 @@
 use crate::model::LangGroup;
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 use walkdir::WalkDir;
@@ -25,7 +26,6 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
     ".venv",
     "venv",
-    "anvarea",
 ];
 
 const SKIP_FILES: &[&str] = &[
@@ -75,7 +75,9 @@ pub fn classify_file(rel_path: &str) -> Vec<LangGroup> {
         "kt" | "kts" | "gradle" => vec![LangGroup::Kotlin, LangGroup::All],
         "scala" | "sc" => vec![LangGroup::Scala, LangGroup::All],
         "c" | "h" => vec![LangGroup::C, LangGroup::All],
-        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => vec![LangGroup::Cpp, LangGroup::C, LangGroup::All],
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => {
+            vec![LangGroup::Cpp, LangGroup::C, LangGroup::All]
+        }
         "cs" | "csproj" | "props" => vec![LangGroup::CSharp, LangGroup::All],
         "fs" | "fsi" | "fsx" => vec![LangGroup::FSharp, LangGroup::All],
         "m" | "mm" => vec![LangGroup::ObjC, LangGroup::C, LangGroup::All],
@@ -117,11 +119,83 @@ pub fn classify_file(rel_path: &str) -> Vec<LangGroup> {
     }
 }
 
-fn should_keep_path(rel_path: &str) -> bool {
+/// Fast single-line comment detector used to prevent CodeOnly rules from firing on pure comments.
+pub fn is_comment_line(trimmed: &str, primary_lang: LangGroup) -> bool {
+    if trimmed.is_empty() {
+        return true;
+    }
+    match primary_lang {
+        LangGroup::Python
+        | LangGroup::Ruby
+        | LangGroup::Shell
+        | LangGroup::Perl
+        | LangGroup::Elixir
+        | LangGroup::R
+        | LangGroup::Julia
+        | LangGroup::Nim
+        | LangGroup::GdScript
+        | LangGroup::Iac
+        | LangGroup::Config
+        | LangGroup::I18n => trimmed.starts_with('#'),
+        LangGroup::Sql | LangGroup::Lua | LangGroup::Haskell => trimmed.starts_with("--"),
+        LangGroup::Erlang => trimmed.starts_with('%'),
+        LangGroup::Clojure => trimmed.starts_with(';'),
+        LangGroup::OCaml => trimmed.starts_with("(*"),
+        LangGroup::Markup => trimmed.starts_with("<!--"),
+        LangGroup::Docs => false,
+        LangGroup::Rust => {
+            trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with("* ")
+        }
+        _ => {
+            trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with("* ")
+                || trimmed == "*"
+                || trimmed.starts_with("<!--")
+        }
+    }
+}
+
+fn load_ignore_file(root: &Path) -> Vec<String> {
+    let ignore_path = root.join(".anvareaignore");
+    let Ok(content) = fs::read_to_string(ignore_path) else {
+        return Vec::new();
+    };
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.trim_end_matches('/').to_string())
+        .collect()
+}
+
+fn is_excluded(rel_path: &str, excludes: &[String]) -> bool {
+    if excludes.is_empty() {
+        return false;
+    }
+    let normalized = rel_path.replace('\\', "/");
+    for pat in excludes {
+        let p = pat.trim_matches('*').trim_matches('/');
+        if p.is_empty() {
+            continue;
+        }
+        if normalized == p
+            || normalized.starts_with(&format!("{p}/"))
+            || normalized.contains(&format!("/{p}/"))
+            || normalized.ends_with(&format!("/{p}"))
+            || normalized.contains(p)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn should_keep_path(rel_path: &str, excludes: &[String]) -> bool {
     if rel_path.is_empty() {
         return false;
     }
-    if rel_path.starts_with("anvarea/") || rel_path == "anvarea" {
+    if is_excluded(rel_path, excludes) {
         return false;
     }
     let path = Path::new(rel_path);
@@ -139,8 +213,11 @@ fn should_keep_path(rel_path: &str) -> bool {
     true
 }
 
-pub fn discover_files(root: &Path, prefer_git: bool) -> Vec<String> {
-    if prefer_git {
+pub fn discover_files(root: &Path, prefer_git: bool, extra_excludes: &[String]) -> Vec<String> {
+    let mut excludes = load_ignore_file(root);
+    excludes.extend(extra_excludes.iter().cloned());
+
+    if prefer_git && root.join(".git").exists() {
         if let Ok(output) = Command::new("git")
             .args(["ls-files"])
             .current_dir(root)
@@ -150,7 +227,7 @@ pub fn discover_files(root: &Path, prefer_git: bool) -> Vec<String> {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let mut files: Vec<String> = stdout
                     .lines()
-                    .filter(|l| should_keep_path(l))
+                    .filter(|l| should_keep_path(l, &excludes))
                     .map(|l| l.to_string())
                     .collect();
                 files.sort();
@@ -161,9 +238,21 @@ pub fn discover_files(root: &Path, prefer_git: bool) -> Vec<String> {
 
     let mut files = Vec::new();
     for entry in WalkDir::new(root).into_iter().filter_entry(|e| {
+        // Never skip the root directory itself (depth == 0), even if named e.g. "build" or "out".
+        if e.depth() == 0 {
+            return true;
+        }
         if e.file_type().is_dir() {
             if let Some(name) = e.file_name().to_str() {
-                return !SKIP_DIRS.contains(&name);
+                if SKIP_DIRS.contains(&name) {
+                    return false;
+                }
+            }
+            if let Ok(rel) = e.path().strip_prefix(root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if is_excluded(&rel_str, &excludes) {
+                    return false;
+                }
             }
         }
         true
@@ -174,7 +263,7 @@ pub fn discover_files(root: &Path, prefer_git: bool) -> Vec<String> {
         }
         if let Ok(rel) = entry.path().strip_prefix(root) {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
-            if should_keep_path(&rel_str) {
+            if should_keep_path(&rel_str, &excludes) {
                 files.push(rel_str);
             }
         }

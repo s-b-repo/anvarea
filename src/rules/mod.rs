@@ -1,18 +1,20 @@
+pub mod concurrency;
 pub mod logic;
 pub mod perf;
+pub mod quality;
 pub mod security;
 pub mod suppressions;
 pub mod swallowing;
 pub mod text_i18n;
 
 use crate::model::{
-    Category, IndexKind, LangGroup, Rule, Severity, Tier, TierFilter, CORE_PER_CATEGORY,
+    Category, IndexKind, LangGroup, LineScope, Rule, Severity, Tier, TierFilter, CORE_PER_CATEGORY,
     EXPANDED_PER_CATEGORY,
 };
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
 pub trait RulePack {
@@ -25,6 +27,7 @@ pub trait RulePack {
 pub struct BuildOptions {
     pub category: Option<Category>,
     pub tier: TierFilter,
+    pub custom_rules_path: Option<std::path::PathBuf>,
 }
 
 impl Default for BuildOptions {
@@ -32,6 +35,7 @@ impl Default for BuildOptions {
         Self {
             category: None,
             tier: TierFilter::All,
+            custom_rules_path: None,
         }
     }
 }
@@ -46,39 +50,46 @@ pub struct CategoryBuildCount {
 pub struct BuiltRules {
     pub rules: Vec<Rule>,
     pub counts: BTreeMap<String, CategoryBuildCount>,
+    pub custom_loaded: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn make_rule(
-    id: String,
-    category: Category,
-    tier: Tier,
-    severity: Severity,
-    lang_group: LangGroup,
-    index_kind: IndexKind,
-    index_key: &str,
-    must_contain: &str,
-    exclude_substrings: &[&str],
-    pattern: String,
-    case_insensitive: bool,
-    message: String,
-) -> Rule {
-    Rule {
-        id,
-        category,
-        tier,
-        severity,
-        lang_group,
-        index_kind,
-        index_key: index_key.to_ascii_lowercase(),
-        must_contain: must_contain.to_ascii_lowercase(),
-        exclude_substrings: exclude_substrings
-            .iter()
-            .map(|s| s.to_ascii_lowercase())
-            .collect(),
-        pattern,
-        case_insensitive,
-        message,
+pub struct RuleSpec<'a> {
+    pub id: String,
+    pub category: Category,
+    pub tier: Tier,
+    pub severity: Severity,
+    pub lang_group: LangGroup,
+    pub index_kind: IndexKind,
+    pub index_key: &'a str,
+    pub must_contain: &'a str,
+    pub exclude_substrings: &'a [&'a str],
+    pub scope: LineScope,
+    pub pattern: String,
+    pub case_insensitive: bool,
+    pub message: String,
+}
+
+impl<'a> RuleSpec<'a> {
+    pub fn build(self) -> Rule {
+        Rule {
+            id: self.id,
+            category: self.category,
+            tier: self.tier,
+            severity: self.severity,
+            lang_group: self.lang_group,
+            index_kind: self.index_kind,
+            index_key: self.index_key.to_ascii_lowercase(),
+            must_contain: self.must_contain.to_ascii_lowercase(),
+            exclude_substrings: self
+                .exclude_substrings
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
+            scope: self.scope,
+            pattern: self.pattern,
+            case_insensitive: self.case_insensitive,
+            message: self.message,
+        }
     }
 }
 
@@ -108,6 +119,34 @@ pub fn push_unique(
     out.len() < limit
 }
 
+pub fn load_custom_rules_ndjson(path: &Path) -> io::Result<Vec<Rule>> {
+    let file = File::open(path)?;
+    let reader = BufReader::new(file);
+    let mut rules = Vec::new();
+    for (idx, line_res) in reader.lines().enumerate() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut rule: Rule = serde_json::from_str(trimmed).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Custom rule line {} invalid JSON: {e}", idx + 1),
+            )
+        })?;
+        rule.index_key = rule.index_key.to_ascii_lowercase();
+        rule.must_contain = rule.must_contain.to_ascii_lowercase();
+        rule.exclude_substrings = rule
+            .exclude_substrings
+            .into_iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        rules.push(rule);
+    }
+    Ok(rules)
+}
+
 pub fn build_rules(options: &BuildOptions) -> BuiltRules {
     let packs: Vec<Box<dyn RulePack>> = vec![
         Box::new(security::SecurityRulePack),
@@ -115,10 +154,12 @@ pub fn build_rules(options: &BuildOptions) -> BuiltRules {
         Box::new(swallowing::ErrorSwallowingRulePack),
         Box::new(suppressions::SuppressionsRulePack),
         Box::new(perf::PerfRulePack),
+        Box::new(quality::CodeQualityRulePack),
+        Box::new(concurrency::ConcurrencyMemoryRulePack),
         Box::new(text_i18n::TextI18nRulePack),
     ];
 
-    let mut rules = Vec::with_capacity(120_000);
+    let mut rules = Vec::with_capacity(160_000);
     let mut counts = BTreeMap::new();
 
     for pack in packs {
@@ -177,7 +218,19 @@ pub fn build_rules(options: &BuildOptions) -> BuiltRules {
         counts.insert(cat.as_str().to_string(), c_count);
     }
 
-    BuiltRules { rules, counts }
+    let mut custom_loaded = 0usize;
+    if let Some(custom_path) = &options.custom_rules_path {
+        if let Ok(custom) = load_custom_rules_ndjson(custom_path) {
+            custom_loaded = custom.len();
+            rules.extend(custom);
+        }
+    }
+
+    BuiltRules {
+        rules,
+        counts,
+        custom_loaded,
+    }
 }
 
 pub fn export_rules_ndjson(rules: &[Rule], out_path: &Path) -> io::Result<()> {

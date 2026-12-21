@@ -1,5 +1,7 @@
-use crate::model::{Category, IndexKind, LangGroup, Rule, Severity, Tier, EXPANDED_PER_CATEGORY};
-use crate::rules::{dedupe_key, make_rule, push_unique, RulePack};
+use crate::model::{
+    Category, IndexKind, LangGroup, LineScope, Rule, Severity, Tier, EXPANDED_PER_CATEGORY,
+};
+use crate::rules::{dedupe_key, push_unique, RulePack, RuleSpec};
 use rustc_hash::FxHashSet;
 
 pub struct PerfRulePack;
@@ -21,20 +23,22 @@ impl RulePack for PerfRulePack {
                  pat: &str,
                  ci: bool,
                  msg: &str| {
-            make_rule(
-                format!("PERF-CORE-{n:03}"),
-                c,
-                Tier::Core,
-                sev,
-                lg,
-                ik,
-                key,
-                mc,
-                ex,
-                pat.to_string(),
-                ci,
-                msg.to_string(),
-            )
+            RuleSpec {
+                id: format!("PERF-CORE-{n:03}"),
+                category: c,
+                tier: Tier::Core,
+                severity: sev,
+                lang_group: lg,
+                index_kind: ik,
+                index_key: key,
+                must_contain: mc,
+                exclude_substrings: ex,
+                scope: LineScope::CodeOnly,
+                pattern: pat.to_string(),
+                case_insensitive: ci,
+                message: msg.to_string(),
+            }
+            .build()
         };
 
         vec![
@@ -112,11 +116,26 @@ impl RulePack for PerfRulePack {
                 &mut out,
                 &mut seen,
                 EXPANDED_PER_CATEGORY,
-                make_rule(id, c, Tier::Expanded, sev, lg, ik, key, mc, &[], pat, ci, msg),
+                RuleSpec {
+                    id,
+                    category: c,
+                    tier: Tier::Expanded,
+                    severity: sev,
+                    lang_group: lg,
+                    index_kind: ik,
+                    index_key: key,
+                    must_contain: mc,
+                    exclude_substrings: &[],
+                    scope: LineScope::CodeOnly,
+                    pattern: pat,
+                    case_insensitive: ci,
+                    message: msg,
+                }
+                .build(),
             )
         };
 
-        // Matrix 1: Render-loop / hot-path allocations with DUAL-LITERAL prefilter (ctx + alloc literal!)
+        // Matrix 1: Render-loop / hot-path allocations
         let hot_contexts = [
             "requestAnimationFrame", "useRafFn", "onLoop", "onBeforeRender", "tick", "update",
             "render", "draw", "animate", "onFrame", "onTick", "onPointerMove", "onMouseMove",
@@ -153,20 +172,20 @@ impl RulePack for PerfRulePack {
             ("todataurl(", r"\.toDataURL\s*\(", ".toDataURL()"),
         ];
 
-        for lg in [LangGroup::Ts, LangGroup::Vue, LangGroup::Js, LangGroup::Svelte, LangGroup::Astro] {
-            for ctx in hot_contexts {
-                let tok = ctx.to_ascii_lowercase();
-                for (mc, alloc_re, label) in hot_allocs {
-                    let pat = format!(r"\b{ctx}\b[^\n]{{0,70}}{alloc_re}");
+        for ctx in hot_contexts {
+            let tok = ctx.to_ascii_lowercase();
+            for (mc, alloc_re, label) in hot_allocs {
+                let pat = format!(r"\b{ctx}\b[^\n]{{0,70}}{alloc_re}");
+                for lg in [LangGroup::Ts, LangGroup::Vue, LangGroup::Js, LangGroup::Svelte, LangGroup::Astro] {
                     let msg = format!("[{}] Hot-path allocation/stall ({label}) in {ctx}", lg.as_str());
-                    if !add(Severity::Medium, lg, IndexKind::Word, &tok, mc, pat, false, msg) {
+                    if !add(Severity::Medium, lg, IndexKind::Word, &tok, mc, pat.clone(), false, msg) {
                         return out;
                     }
                 }
             }
         }
 
-        // Matrix 2: Cross-language blocking I/O, O(n^2) loops & resource leak patterns across ALL 38 languages
+        // Matrix 2: Cross-language blocking I/O, O(n^2) loops & resource leaks INTERLEAVED across ALL 40 languages!
         let perf_contexts = [
             "loop", "for", "while", "each", "map", "filter", "reduce", "handler", "request",
             "query", "fetch", "read", "write", "open", "connect", "send", "render", "update",
@@ -201,12 +220,12 @@ impl RulePack for PerfRulePack {
             ("transition-all", r"\btransition-all\b", "layout-thrashing transition-all"),
         ];
 
-        for lg in LangGroup::ALL_CODE {
-            for ctx in perf_contexts {
-                for (mc, trap_re, desc) in cross_perf_traps {
-                    let pat = format!(r"\b{ctx}\b[^\n]{{0,60}}{trap_re}");
+        for ctx in perf_contexts {
+            for (mc, trap_re, desc) in cross_perf_traps {
+                let pat = format!(r"\b{ctx}\b[^\n]{{0,60}}{trap_re}");
+                for lg in LangGroup::ALL_CODE {
                     let msg = format!("[{}] {ctx}: {desc}", lg.as_str());
-                    if !add(Severity::Medium, lg, IndexKind::Word, ctx, mc, pat, true, msg) {
+                    if !add(Severity::Medium, lg, IndexKind::Word, ctx, mc, pat.clone(), true, msg) {
                         return out;
                     }
                 }

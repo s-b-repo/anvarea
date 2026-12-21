@@ -1,5 +1,7 @@
-use crate::model::{Category, IndexKind, LangGroup, Rule, Severity, Tier, EXPANDED_PER_CATEGORY};
-use crate::rules::{dedupe_key, make_rule, push_unique, RulePack};
+use crate::model::{
+    Category, IndexKind, LangGroup, LineScope, Rule, Severity, Tier, EXPANDED_PER_CATEGORY,
+};
+use crate::rules::{dedupe_key, push_unique, RulePack, RuleSpec};
 use rustc_hash::FxHashSet;
 
 pub struct TextI18nRulePack;
@@ -21,20 +23,22 @@ impl RulePack for TextI18nRulePack {
                  pat: &str,
                  ci: bool,
                  msg: &str| {
-            make_rule(
-                format!("TXT-CORE-{n:03}"),
-                c,
-                Tier::Core,
-                sev,
-                lg,
-                ik,
-                key,
-                mc,
-                ex,
-                pat.to_string(),
-                ci,
-                msg.to_string(),
-            )
+            RuleSpec {
+                id: format!("TXT-CORE-{n:03}"),
+                category: c,
+                tier: Tier::Core,
+                severity: sev,
+                lang_group: lg,
+                index_kind: ik,
+                index_key: key,
+                must_contain: mc,
+                exclude_substrings: ex,
+                scope: LineScope::AllLines,
+                pattern: pat.to_string(),
+                case_insensitive: ci,
+                message: msg.to_string(),
+            }
+            .build()
         };
 
         vec![
@@ -112,7 +116,22 @@ impl RulePack for TextI18nRulePack {
                 &mut out,
                 &mut seen,
                 EXPANDED_PER_CATEGORY,
-                make_rule(id, c, Tier::Expanded, sev, lg, ik, key, mc, &[], pat, ci, msg),
+                RuleSpec {
+                    id,
+                    category: c,
+                    tier: Tier::Expanded,
+                    severity: sev,
+                    lang_group: lg,
+                    index_kind: ik,
+                    index_key: key,
+                    must_contain: mc,
+                    exclude_substrings: &[],
+                    scope: LineScope::AllLines,
+                    pattern: pat,
+                    case_insensitive: ci,
+                    message: msg,
+                }
+                .build(),
             )
         };
 
@@ -203,7 +222,7 @@ impl RulePack for TextI18nRulePack {
             }
         }
 
-        // Matrix 3: PII / private data leaks across ALL languages
+        // Matrix 3: PII / private data leaks INTERLEAVED across ALL 40 languages!
         let private_domains = [
             "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
             "yahoo.com", "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "pm.me",
@@ -215,28 +234,30 @@ impl RulePack for TextI18nRulePack {
         let private_suffixes = [
             ".local", ".internal", ".lan", ".corp", ".home.arpa", ".ts.net", ".ngrok.io",
             ".ngrok-free.app", ".trycloudflare.com", ".loca.lt", ".localtunnel.me",
-            ".tailscale.net", ".nip.io", ".sslip.io", ".localdomain", ".intranet", ".private",
-            ".corp.local", ".office.local", ".home.local", ".nas.local", ".synology.me",
+            ".tailscale.net", ".nip.io", ".sslip.io", ".xip.io", ".localdomain", ".intranet",
+            ".private", ".corp.local", ".office.local", ".home.local", ".nas.local", ".synology.me",
             ".duckdns.org", ".ddns.net",
         ];
 
-        for lg in LangGroup::ALL_CODE {
-            for dom in private_domains {
-                let sub = format!("@{dom}");
-                let pat = format!(r"[a-zA-Z0-9._%+-]+@{}\b", regex::escape(dom));
-                if !add(Severity::High, lg, IndexKind::Substr, &sub, &sub, pat, true, format!("[{}] Potential private personal email ({dom})", lg.as_str())) {
+        for dom in private_domains {
+            let sub = format!("@{dom}");
+            let pat = format!(r"[a-zA-Z0-9._%+-]+@{}\b", regex::escape(dom));
+            for lg in LangGroup::ALL_CODE {
+                if !add(Severity::High, lg, IndexKind::Substr, &sub, &sub, pat.clone(), true, format!("[{}] Potential private personal email ({dom})", lg.as_str())) {
                     return out;
                 }
             }
-            for suf in private_suffixes {
-                let pat = format!(r"[a-zA-Z0-9-]+{}\b", regex::escape(suf));
-                if !add(Severity::High, lg, IndexKind::Substr, suf, suf, pat, true, format!("[{}] Potential private/tunnel hostname ({suf})", lg.as_str())) {
+        }
+        for suf in private_suffixes {
+            let pat = format!(r"[a-zA-Z0-9-]+{}\b", regex::escape(suf));
+            for lg in LangGroup::ALL_CODE {
+                if !add(Severity::High, lg, IndexKind::Substr, suf, suf, pat.clone(), true, format!("[{}] Potential private/tunnel hostname ({suf})", lg.as_str())) {
                     return out;
                 }
             }
         }
 
-        // Matrix 4: i18n copy quality, placeholders, encoding & brand casing (DUAL-LITERAL: key + second literal!)
+        // Matrix 4: i18n copy quality, placeholders, encoding & brand casing
         let i18n_keys = [
             "title", "subtitle", "description", "label", "placeholder", "hint", "help", "tooltip",
             "error", "warning", "info", "success", "loading", "empty", "confirm", "cancel",
@@ -294,13 +315,13 @@ impl RulePack for TextI18nRulePack {
             ("postgresql", r#"\s*:\s*['"]?[^\n]*\bPostgresql\b"#, "Brand casing 'Postgresql' (use 'PostgreSQL')"),
         ];
 
-        for lg in [LangGroup::I18n, LangGroup::Config, LangGroup::Docs, LangGroup::Vue, LangGroup::Ts, LangGroup::Svelte, LangGroup::Astro] {
-            for key in i18n_keys {
-                let tok = key.to_ascii_lowercase();
-                for (mc, suf, desc) in copy_checks {
-                    let pat = format!(r"\b{key}{suf}");
+        for key in i18n_keys {
+            let tok = key.to_ascii_lowercase();
+            for (mc, suf, desc) in copy_checks {
+                let pat = format!(r"\b{key}{suf}");
+                for lg in [LangGroup::I18n, LangGroup::Config, LangGroup::Docs, LangGroup::Vue, LangGroup::Ts, LangGroup::Svelte, LangGroup::Astro] {
                     let msg = format!("[{}] {desc} on '{key}'", lg.as_str());
-                    if !add(Severity::Low, lg, IndexKind::Word, &tok, mc, pat, false, msg) {
+                    if !add(Severity::Low, lg, IndexKind::Word, &tok, mc, pat.clone(), false, msg) {
                         return out;
                     }
                 }
