@@ -1,0 +1,30 @@
+[package]
+name = "anvarea"
+version = "0.1.0"
+edition = "2021"
+description = "Bounded-memory 120,000-pattern multi-language static audit framework for logic bugs, code flaws, error swallowing, linter/compiler suppressions (#[allow]), security, performance, and text/i18n"
+license = "MIT"
+keywords = ["static-analysis", "linter", "regex", "security", "audit"]
+categories = ["development-tools", "command-line-utilities"]
+
+[lib]
+name = "anvarea"
+path = "src/lib.rs"
+
+[[bin]]
+name = "anvarea"
+path = "src/main.rs"
+
+[dependencies]
+aho-corasick = "1.1"
+memchr = "2.8"
+regex = "1.13"
+rustc-hash = "2.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+walkdir = "2.5"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
