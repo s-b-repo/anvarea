@@ -2,9 +2,9 @@
 name = "anvarea"
 version = "0.2.1"
 edition = "2021"
-description = "Bounded-memory 160,000-pattern multi-language static & security audit framework with CLI, SARIF, MCP server, and modernized GUI"
+description = "Enterprise bounded-memory 160,000-pattern multi-language static & security audit framework with Ed25519 metered server, anti-RE protection, compliance reports, SARIF, 14-tool MCP server, and modernized GUI"
 license = "MIT"
-keywords = ["static-analysis", "linter", "regex", "mcp", "security"]
+keywords = ["static-analysis", "linter", "regex", "mcp", "security", "compliance", "enterprise"]
 categories = ["development-tools", "command-line-utilities"]
 
 [lib]
@@ -28,3 +28,11 @@ walkdir = "2.5"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+[profile.release-hardened]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

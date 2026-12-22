@@ -1,4 +1,4 @@
-use crate::lang::{classify_file, compute_comment_flags, discover_files};
+use crate::lang::{classify_file, compute_comment_flags, discover_files, strip_trailing_comment};
 use crate::model::{
     Category, CategoryStats, IndexKind, LangGroup, LineScope, MatchSample, Rule, ScanConfig,
     ScanMeta, ScanReport, Severity, Tier, TriggeredRule,
@@ -51,6 +51,14 @@ impl RegexCache {
     }
 }
 
+struct PendingYamlLoad {
+    rule_idx: usize,
+    rel_path: String,
+    line: usize,
+    loader_name: String,
+    snippet: String,
+}
+
 struct ScanState {
     cache: RegexCache,
     candidate_rules: Vec<usize>,
@@ -59,6 +67,9 @@ struct ScanState {
     rule_samples: FxHashMap<usize, Vec<MatchSample>>,
     candidate_rule_checks: usize,
     regex_executions: usize,
+    safe_yaml_loaders: FxHashSet<String>,
+    unsafe_yaml_loaders: FxHashSet<String>,
+    pending_yaml_loads: Vec<PendingYamlLoad>,
 }
 
 impl ScanState {
@@ -71,7 +82,32 @@ impl ScanState {
             rule_samples: FxHashMap::default(),
             candidate_rule_checks: 0,
             regex_executions: 0,
+            safe_yaml_loaders: FxHashSet::default(),
+            unsafe_yaml_loaders: FxHashSet::default(),
+            pending_yaml_loads: Vec::new(),
         }
+    }
+
+    fn finalize_pending_yaml_loads(&mut self, max_samples_per_rule: usize) -> usize {
+        let mut added = 0usize;
+        for pending in self.pending_yaml_loads.drain(..) {
+            let is_safe = self.safe_yaml_loaders.contains(&pending.loader_name)
+                && !self.unsafe_yaml_loaders.contains(&pending.loader_name);
+            if is_safe {
+                continue;
+            }
+            self.rule_hit_counts[pending.rule_idx] += 1;
+            added += 1;
+            let samples = self.rule_samples.entry(pending.rule_idx).or_default();
+            if samples.len() < max_samples_per_rule {
+                samples.push(MatchSample {
+                    file: pending.rel_path,
+                    line: pending.line,
+                    snippet: pending.snippet,
+                });
+            }
+        }
+        added
     }
 }
 
@@ -202,6 +238,7 @@ impl AuditEngine {
     ) -> Vec<TriggeredRule> {
         let mut state = ScanState::new(self.rules.len(), config.regex_cache_limit);
         let _matched_count = self.scan_buffer(virtual_path, content, config, &mut state);
+        let _ = state.finalize_pending_yaml_loads(config.max_samples_per_rule);
 
         let mut triggered = Vec::new();
         for (idx, &count) in state.rule_hit_counts.iter().enumerate() {
@@ -243,6 +280,9 @@ impl AuditEngine {
 
         let lower_content = content.to_lowercase();
         let lower_bytes = lower_content.as_bytes();
+        if primary_lang == LangGroup::Python && memmem::find(lower_bytes, b"loader").is_some() {
+            record_python_yaml_loaders(content, &mut state.safe_yaml_loaders, &mut state.unsafe_yaml_loaders);
+        }
         let word_tokens = extract_word_tokens(&lower_content);
 
         state.candidate_rules.clear();
@@ -272,6 +312,7 @@ impl AuditEngine {
         // Memoize file-level `must_contain` lookups so shared literals are scanned once per file.
         let mut must_contain_memo: FxHashMap<&str, bool> = FxHashMap::default();
         let mut file_lines_opt: Option<(Vec<&str>, Vec<&str>, Vec<bool>)> = None;
+        let mut rust_test_flags_opt: Option<Vec<bool>> = None;
         let mut file_matches = 0usize;
 
         for idx_pos in 0..state.candidate_rules.len() {
@@ -304,16 +345,43 @@ impl AuditEngine {
             };
             state.regex_executions += 1;
 
+            let skip_rust_tests = primary_lang == LangGroup::Rust
+                && matches!(rule.id.as_str(), "LOG-CORE-020" | "PERF-CORE-023");
+            let rust_test_flags = if skip_rust_tests {
+                Some(rust_test_flags_opt.get_or_insert_with(|| compute_rust_test_flags(file_lines)))
+            } else {
+                None
+            };
+
             let line_count = file_lines.len().min(file_lower_lines.len());
             for line_idx in 0..line_count {
                 if rule.scope == LineScope::CodeOnly && comment_flags[line_idx] {
                     continue;
                 }
+                if let Some(flags) = &rust_test_flags {
+                    if flags[line_idx] {
+                        continue;
+                    }
+                }
                 let line = file_lines[line_idx];
                 if line.is_empty() || line.len() > config.max_line_length {
                     continue;
                 }
-                let lower_line = file_lower_lines[line_idx].as_bytes();
+                let target_line = if rule.scope == LineScope::CodeOnly {
+                    strip_trailing_comment(line, primary_lang)
+                } else {
+                    line
+                };
+                if target_line.trim().is_empty() {
+                    continue;
+                }
+                let target_lower_owned;
+                let lower_line = if target_line.len() == line.len() {
+                    file_lower_lines[line_idx].as_bytes()
+                } else {
+                    target_lower_owned = target_line.to_lowercase();
+                    target_lower_owned.as_bytes()
+                };
                 if !rule.must_contain.is_empty()
                     && memmem::find(lower_line, rule.must_contain.as_bytes()).is_none()
                 {
@@ -328,7 +396,32 @@ impl AuditEngine {
                     continue;
                 }
 
-                if re.is_match(line.as_bytes()) {
+                if re.is_match(target_line.as_bytes()) {
+                    if rule.id == "PERF-CORE-027"
+                        && python_call_has_timeout(file_lines, line_idx)
+                    {
+                        continue;
+                    }
+                    if rule.id == "LOG-CORE-026" && !is_python_tuple_assert(target_line) {
+                        continue;
+                    }
+                    if rule.id == "LOG-CORE-003"
+                        && js_loop_only_uses_prev_index(file_lines, line_idx, target_line)
+                    {
+                        continue;
+                    }
+                    if rule.id == "SEC-CORE-026" {
+                        if let Some(loader_name) = extract_yaml_loader_name(target_line) {
+                            state.pending_yaml_loads.push(PendingYamlLoad {
+                                rule_idx,
+                                rel_path: rel_path.to_string(),
+                                line: line_idx + 1,
+                                loader_name,
+                                snippet: truncate_utf8(line.trim(), 140),
+                            });
+                            continue;
+                        }
+                    }
                     state.rule_hit_counts[rule_idx] += 1;
                     file_matches += 1;
                     let samples = state.rule_samples.entry(rule_idx).or_default();
@@ -399,6 +492,11 @@ impl AuditEngine {
             if matches > 0 {
                 *lang_match_counts.entry(primary_lang).or_insert(0) += matches;
             }
+        }
+
+        let finalized_yaml = state.finalize_pending_yaml_loads(config.max_samples_per_rule);
+        if finalized_yaml > 0 {
+            *lang_match_counts.entry("python".to_string()).or_insert(0) += finalized_yaml;
         }
 
         let mut category_stats: BTreeMap<String, CategoryStats> = BTreeMap::new();
@@ -569,6 +667,266 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
 }
 
+fn record_python_yaml_loaders(
+    content: &str,
+    safe: &mut FxHashSet<String>,
+    unsafe_set: &mut FxHashSet<String>,
+) {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("class ") else {
+            continue;
+        };
+        let Some(open) = rest.find('(') else {
+            continue;
+        };
+        let Some(close) = rest[open + 1..].find(')') else {
+            continue;
+        };
+        let name = rest[..open].trim();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            continue;
+        }
+        let bases = &rest[open + 1..open + 1 + close];
+        let mut is_safe = false;
+        let mut is_unsafe = false;
+        for base in bases.split(',') {
+            let short = base.trim().rsplit('.').next().unwrap_or("");
+            if matches!(short, "SafeLoader" | "CSafeLoader") {
+                is_safe = true;
+            } else if matches!(short, "Loader" | "BaseLoader" | "FullLoader" | "UnsafeLoader") {
+                is_unsafe = true;
+            }
+        }
+        if is_safe && !is_unsafe {
+            safe.insert(name.to_string());
+        } else if is_unsafe {
+            unsafe_set.insert(name.to_string());
+        }
+    }
+}
+
+fn extract_yaml_loader_name(code_line: &str) -> Option<String> {
+    let idx = code_line.find("Loader=")?;
+    let rest = code_line[idx + "Loader=".len()..].trim_start();
+    let token: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+        .collect();
+    let short = token.rsplit('.').next()?.trim();
+    if short.is_empty() {
+        None
+    } else {
+        Some(short.to_string())
+    }
+}
+
+fn python_call_has_timeout(lines: &[&str], start_idx: usize) -> bool {
+    let start_line = strip_trailing_comment(lines[start_idx], LangGroup::Python);
+    let Some(req_pos) = start_line.find("requests.") else {
+        return false;
+    };
+    let Some(rel_open) = start_line[req_pos..].find('(') else {
+        return false;
+    };
+    let mut depth: i32 = 0;
+    let mut started = false;
+    let max_end = (start_idx + 12).min(lines.len());
+    for (offset, raw) in lines[start_idx..max_end].iter().enumerate() {
+        let code = strip_trailing_comment(raw, LangGroup::Python);
+        let slice = if offset == 0 {
+            &code[req_pos + rel_open..]
+        } else {
+            code
+        };
+        if slice.contains("timeout=") {
+            return true;
+        }
+        for b in slice.bytes() {
+            if b == b'(' {
+                depth += 1;
+                started = true;
+            } else if b == b')' {
+                depth -= 1;
+                if started && depth <= 0 {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_python_tuple_assert(code_line: &str) -> bool {
+    let trimmed = code_line.trim_start();
+    let Some(rest) = trimmed.strip_prefix("assert") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let Some(inside) = rest.strip_prefix('(') else {
+        return false;
+    };
+    let mut depth: i32 = 1;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for b in inside.bytes() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => quote = Some(b),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            b',' if depth == 1 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn js_loop_only_uses_prev_index(lines: &[&str], start_idx: usize, code_line: &str) -> bool {
+    let Some(semi1) = code_line.find(';') else {
+        return false;
+    };
+    let rest = &code_line[semi1 + 1..];
+    let Some(le_pos) = rest.find("<=") else {
+        return false;
+    };
+    let idx_var = rest[..le_pos].trim();
+    let after_le = rest[le_pos + 2..].trim_start();
+    let Some(len_pos) = after_le.find(".length") else {
+        return false;
+    };
+    let arr_expr = after_le[..len_pos].trim();
+    if idx_var.is_empty()
+        || arr_expr.is_empty()
+        || !idx_var.bytes().all(is_word_byte)
+        || !arr_expr.bytes().all(|b| is_word_byte(b) || b == b'.')
+    {
+        return false;
+    }
+    let prev_compact = format!("{arr_expr}[{idx_var}-1]");
+    let prev_spaced = format!("{arr_expr}[{idx_var} - 1]");
+    let direct = format!("{arr_expr}[{idx_var}]");
+    let max_end = (start_idx + 12).min(lines.len());
+    let mut saw_prev = false;
+    let mut brace_depth: i32 = 0;
+    let mut entered = false;
+    for (offset, raw) in lines[start_idx..max_end].iter().enumerate() {
+        let code = strip_trailing_comment(raw, LangGroup::Js);
+        if offset > 0 {
+            if code.contains(&direct) {
+                return false;
+            }
+            if code.contains(&prev_compact) || code.contains(&prev_spaced) {
+                saw_prev = true;
+            }
+        }
+        for b in code.bytes() {
+            if b == b'{' {
+                brace_depth += 1;
+                entered = true;
+            } else if b == b'}' {
+                brace_depth -= 1;
+                if entered && brace_depth <= 0 {
+                    return saw_prev;
+                }
+            }
+        }
+    }
+    saw_prev
+}
+
+fn compute_rust_test_flags(lines: &[&str]) -> Vec<bool> {
+    let mut flags = vec![false; lines.len()];
+    let mut pending_test_attr = false;
+    let mut in_test_depth: Option<i32> = None;
+    let mut brace_depth: i32 = 0;
+
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        let in_test_now = in_test_depth.is_some();
+        if trimmed.starts_with("#[cfg(test)]")
+            || trimmed == "#[test]"
+            || trimmed.starts_with("#[tokio::test")
+            || trimmed.starts_with("#[async_std::test")
+        {
+            pending_test_attr = true;
+            flags[idx] = true;
+            continue;
+        }
+        if pending_test_attr && (trimmed.is_empty() || trimmed.starts_with("#[") || trimmed.starts_with("//")) {
+            flags[idx] = true;
+            continue;
+        }
+
+        let code = strip_trailing_comment(raw, LangGroup::Rust);
+        let mut opens = 0i32;
+        let mut closes = 0i32;
+        let mut in_str = false;
+        let mut escaped = false;
+        let bytes = code.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+            } else if b == b'\'' && bytes.get(i + 2) == Some(&b'\'') {
+                i += 3;
+                continue;
+            } else if b == b'{' {
+                opens += 1;
+            } else if b == b'}' {
+                closes += 1;
+            }
+            i += 1;
+        }
+
+        if pending_test_attr {
+            flags[idx] = true;
+            if opens > 0 {
+                in_test_depth = Some(brace_depth);
+                pending_test_attr = false;
+            } else if trimmed.ends_with(';') {
+                pending_test_attr = false;
+            }
+        } else if in_test_now {
+            flags[idx] = true;
+        }
+
+        brace_depth += opens - closes;
+        if let Some(target_depth) = in_test_depth {
+            if brace_depth <= target_depth {
+                in_test_depth = None;
+            }
+        }
+    }
+    flags
+}
+
 fn truncate_utf8(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
@@ -674,5 +1032,91 @@ mod tests {
         assert!(sh_hits.iter().any(|h| h.id == "SWL-CORE-035"));
         assert!(sh_hits.iter().any(|h| h.id == "SWL-CORE-036"));
         assert!(sh_hits.iter().any(|h| h.id == "LOG-CORE-048"));
+    }
+
+    #[test]
+    fn suppresses_verified_false_positives_without_losing_real_bugs() {
+        let built = build_rules(&BuildOptions {
+            category: None,
+            tier: TierFilter::Core,
+            custom_rules_path: None,
+        });
+        let engine = AuditEngine::new(built.rules);
+        let cfg = ScanConfig::default();
+
+        let py_yaml_safe = engine.scan_text(
+            "safe_yaml.py",
+            "import yaml\nclass _FrontmatterLoader(yaml.SafeLoader):\n    pass\ndata = yaml.load(raw, Loader=_FrontmatterLoader)\n",
+            &cfg,
+        );
+        assert!(!py_yaml_safe.iter().any(|h| h.id == "SEC-CORE-026"));
+
+        let py_yaml_unsafe = engine.scan_text(
+            "unsafe_yaml.py",
+            "import yaml\nclass _BadLoader(yaml.UnsafeLoader):\n    pass\ndata = yaml.load(raw, Loader=_BadLoader)\n",
+            &cfg,
+        );
+        assert!(py_yaml_unsafe.iter().any(|h| h.id == "SEC-CORE-026"));
+
+        let py_req_safe = engine.scan_text(
+            "req_safe.py",
+            "r = requests.get(\n    url,\n    timeout=5,\n)\n",
+            &cfg,
+        );
+        assert!(!py_req_safe.iter().any(|h| h.id == "PERF-CORE-027"));
+
+        let py_req_bad = engine.scan_text(
+            "req_bad.py",
+            "r = requests.get(\n    url,\n    headers={},\n)\n",
+            &cfg,
+        );
+        assert!(py_req_bad.iter().any(|h| h.id == "PERF-CORE-027"));
+
+        let py_assert_ok = engine.scan_text(
+            "check.py",
+            "assert (p / name).read_text() == 'ok', name\n_LIMIT = 2000  # issue #1145: x is 'y'\n",
+            &cfg,
+        );
+        assert!(!py_assert_ok.iter().any(|h| h.id == "LOG-CORE-026"));
+        assert!(!py_assert_ok.iter().any(|h| h.id == "LOG-CORE-025"));
+
+        let py_assert_bad = engine.scan_text(
+            "bad_assert.py",
+            "assert (a == b, 'msg')\nif x is 'y':\n    pass\n",
+            &cfg,
+        );
+        assert!(py_assert_bad.iter().any(|h| h.id == "LOG-CORE-026"));
+        assert!(py_assert_bad.iter().any(|h| h.id == "LOG-CORE-025"));
+
+        let js_dp = engine.scan_text(
+            "lev.ts",
+            "for (let i = 1; i <= a.length; i++) {\n  const c = a[i - 1];\n}\n",
+            &cfg,
+        );
+        assert!(!js_dp.iter().any(|h| h.id == "LOG-CORE-003"));
+
+        let js_oob = engine.scan_text(
+            "oob.ts",
+            "for (let i = 0; i <= a.length; i++) {\n  const c = a[i];\n}\n",
+            &cfg,
+        );
+        assert!(js_oob.iter().any(|h| h.id == "LOG-CORE-003"));
+
+        let rs_test = engine.scan_text(
+            "src/lib.rs",
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() {\n        let _x = Some(1).unwrap();\n    }\n}\n",
+            &cfg,
+        );
+        assert!(!rs_test.iter().any(|h| h.id == "LOG-CORE-020"));
+
+        let rs_prod = engine.scan_text(
+            "src/lib.rs",
+            "pub fn f() -> i32 { Some(1).unwrap() }\n#[cfg(test)]\nmod tests { fn t() { Some(1).unwrap(); } }\n",
+            &cfg,
+        );
+        assert_eq!(
+            rs_prod.iter().find(|h| h.id == "LOG-CORE-020").map(|h| h.count),
+            Some(1)
+        );
     }
 }

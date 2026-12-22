@@ -210,6 +210,94 @@ pub fn is_comment_line(trimmed: &str, primary_lang: LangGroup) -> bool {
     }
 }
 
+/// Strips a trailing single-line comment outside string literals for CodeOnly matching.
+pub fn strip_trailing_comment(line: &str, primary_lang: LangGroup) -> &str {
+    enum Style {
+        Hash,
+        SlashSlash,
+        DashDash,
+        Percent,
+        Semicolon,
+        None,
+    }
+    let style = match primary_lang {
+        LangGroup::Python
+        | LangGroup::Ruby
+        | LangGroup::Shell
+        | LangGroup::Perl
+        | LangGroup::Elixir
+        | LangGroup::R
+        | LangGroup::Julia
+        | LangGroup::Nim
+        | LangGroup::GdScript
+        | LangGroup::Iac
+        | LangGroup::Config
+        | LangGroup::I18n => Style::Hash,
+        LangGroup::Sql | LangGroup::Lua | LangGroup::Haskell => Style::DashDash,
+        LangGroup::Erlang => Style::Percent,
+        LangGroup::Clojure => Style::Semicolon,
+        LangGroup::Docs | LangGroup::Markup | LangGroup::OCaml | LangGroup::All => Style::None,
+        _ => Style::SlashSlash,
+    };
+    if matches!(style, Style::None) {
+        return line;
+    }
+
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' && q != b'`' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' && primary_lang == LangGroup::Rust {
+            // Skip Rust char literals like '{' without misreading lifetimes like 'a.
+            if bytes.get(i + 2) == Some(&b'\'') {
+                i += 3;
+                continue;
+            }
+            if bytes.get(i + 1) == Some(&b'\\') && bytes.get(i + 3) == Some(&b'\'') {
+                i += 4;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        match style {
+            Style::Hash if b == b'#' => return &line[..i],
+            Style::Percent if b == b'%' => return &line[..i],
+            Style::Semicolon if b == b';' => return &line[..i],
+            Style::DashDash if b == b'-' && bytes.get(i + 1) == Some(&b'-') => return &line[..i],
+            Style::SlashSlash if b == b'/' && bytes.get(i + 1) == Some(&b'/') => {
+                // Keep URL schemes such as http:// and file:// intact.
+                if i > 0 && bytes[i - 1] == b':' {
+                    i += 2;
+                    continue;
+                }
+                return &line[..i];
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
 fn load_ignore_file(root: &Path) -> Vec<String> {
     let ignore_path = root.join(".anvareaignore");
     let Ok(content) = fs::read_to_string(ignore_path) else {

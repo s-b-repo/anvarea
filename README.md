@@ -9,8 +9,10 @@ A bounded-memory Rust static & security audit framework with **160,000 linear-ti
 - **Comment-aware precision**: `CodeOnly` rules skip pure comment lines, while `AllLines` rules always inspect comments and attributes (`#[allow(...)]`, `#![allow(...)]`, `@ts-ignore`, `eslint-disable`, `# noqa`, `//nolint`, `NOSONAR`, etc.).
 - **Dual-literal SIMD prefilter + low memory**: Language-partitioned `FxHashMap` word index + `aho-corasick` substring automaton + per-file memoized `memchr::memmem` checks + bounded ASCII/Unicode `regex::bytes::Regex` cache (~85–110 MB RSS across ~7,000 files).
 - **Full Security Audits (`anvarea security-audit`)**: OWASP Top 10 (2021) + CWE mapping, 0–100 security score & A+–F grade, prioritized remediation checklist, security-suppression auditing (`nosec`, `nosemgrep`, `#[allow(unsafe_code)]`), and repository posture checks (tracked `.env`/keys, GitHub Actions script injection/unpinned actions/`write-all`, Dockerfiles/Compose privileges, Android/iOS manifests, and supply-chain URLs).
-- **Zero-dependency MCP server (`anvarea mcp`)**: Exposes `scan_directory`, `scan_snippet`, `security_audit`, `explain_rule`, `search_rules`, and `get_stats` tools over JSON-RPC 2.0 stdio.
-- **Embedded Modernized GUI (`anvarea gui`)**: Interactive dark-mode audit studio with repository scanner, OWASP/CWE security audit dashboard, live multi-language code playground, 160k rule explorer, SARIF/JSON/Markdown exports, and MCP setup helper.
+- **Zero-dependency Enterprise Edition (`anvarea server`, `anvarea enterprise`)**: Pure-Rust RFC-verified cryptography (SHA-256, HMAC-SHA256, HKDF-SHA256, ChaCha20-Poly1305, Ed25519), two-phase challenge-response scan authorization, integer micro-USD metered billing, hash-chained append-only ledger, Prometheus `/v1/metrics`, hardware-bound seat licensing, binary SHA-256 allowlist, Anti-RE telemetry, forensic watermarking, and `release-hardened` build profile. See [docs/ENTERPRISE.md](docs/ENTERPRISE.md).
+- **Compliance & Executive Reports (`anvarea report`)**: Maps findings to SOC 2 Type II, ISO/IEC 27001:2022, PCI-DSS v4.0, HIPAA, NIST SSDF/800-53, and Executive Risk Scorecards in Markdown, dark-mode HTML, JSON, SARIF 2.1.0, and formula-safe CSV with SHA-256 seals and forensic watermarks.
+- **Zero-dependency MCP server (`anvarea mcp`)**: Exposes **14 tools**, **6 resources**, and **7 prompts** over JSON-RPC 2.0 stdio (newline & `Content-Length` framing).
+- **Embedded Modernized GUI (`anvarea gui`)**: Interactive dark-mode audit studio with repository scanner, OWASP/CWE dashboard, live code playground, 160k rule explorer, plus Enterprise & Pricing, Anti-Piracy & Integrity, and Compliance/MCP/Support tabs.
 
 ## Categories (20,000 rules each = 160,000 total)
 
@@ -28,10 +30,25 @@ A bounded-memory Rust static & security audit framework with **160,000 linear-ti
 ## Install & Build
 
 ```sh
+# Standard release build
 cargo build --release
+
+# Hardened Enterprise build (fat LTO, panic=abort, stripped symbols)
+cargo build --profile release-hardened
+
 # Optional: install globally to ~/.cargo/bin/anvarea
 cargo install --path .
 ```
+
+## Enterprise End-to-End Demo
+
+Run the self-contained 10-stage live demo (zero mocks — exercises real Ed25519 billing server, metered scans, compliance reports, 6 live anti-piracy attack blocks, ledger verification, Prometheus metrics, and all 14 MCP tools):
+
+```sh
+./demo/run_demo.sh
+```
+
+Full architecture, threat model, pricing math, and operational runbook: [docs/ENTERPRISE.md](docs/ENTERPRISE.md).
 
 ## CLI Quick Start
 
@@ -43,8 +60,20 @@ anvarea scan /path/to/repo
 anvarea security-audit /path/to/repo
 anvarea security-audit /path/to/repo --format markdown --out security-audit.md --fail-on high
 
+# Generate compliance & executive reports (soc2 | iso27001 | pci-dss | hipaa | nist | executive)
+anvarea report /path/to/repo --framework soc2 --format html --org "Acme Corp" --out soc2.html
+anvarea report /path/to/repo --framework executive --format markdown --out executive.md
+
 # CI gate: fail with exit code 2 on High or Critical findings and write SARIF 2.1.0
 anvarea scan /path/to/repo --min-severity high --fail-on high --sarif results.sarif
+
+# Enterprise server, integrity telemetry & metered scans
+anvarea integrity --json
+anvarea server --bind 127.0.0.1:8890 --data-dir ./anvarea-server-data --require-binary-allowlist
+anvarea enterprise quote --operation security_audit --files 50 --loc 12000 --plan growth
+anvarea scan /path/to/repo --enterprise-config ~/.config/anvarea/enterprise.json --receipt-out receipt.json
+anvarea enterprise verify-receipt --receipt receipt.json --server-pubkey <PUBKEY_HEX>
+anvarea support-bundle --format markdown --out support-bundle.md
 
 # Focus on specific categories (suppressions, security, speed, quality, concurrency)
 anvarea scan /path/to/repo --category suppressions-allows
@@ -71,7 +100,7 @@ Create a `.anvareaignore` file in any repository root (one directory/path substr
 Launch the built-in interactive web dashboard:
 
 ```sh
-anvarea gui /path/to/repo --port 8765
+anvarea gui /path/to/repo --port 8765 --enterprise-server http://127.0.0.1:8890
 ```
 
 Pass `--no-open` on headless servers or over SSH.
@@ -91,17 +120,15 @@ Add Anvarea to your MCP client configuration:
 }
 ```
 
-### Exposed MCP Tools
-- `scan_directory` — Audit a local directory/repo with category, tier, severity, and language filters.
-- `scan_snippet` — Audit code in memory before saving or committing.
-- `security_audit` — Run a full OWASP Top 10 + CWE security audit with repository posture checks and 0–100 score.
-- `explain_rule` — Inspect a rule by ID (e.g. `SUP-CORE-001`).
-- `search_rules` — Search across all 160,000 rules.
-- `get_stats` — Framework rule counts and supported language groups.
+### Exposed MCP Tools (14)
+- Core: `scan_directory`, `scan_snippet`, `security_audit`, `explain_rule`, `search_rules`, `get_stats`
+- Enterprise & Reports: `generate_report`, `compliance_audit`, `estimate_scan_cost`, `enterprise_status`, `verify_report`, `support_bundle`, `export_sarif_report`, `list_server_reports`
 
-### Exposed MCP Resources
-- `anvarea://stats`
-- `anvarea://categories`
+### Exposed MCP Resources (6)
+- `anvarea://stats`, `anvarea://categories`, `anvarea://pricing`, `anvarea://compliance-frameworks`, `anvarea://enterprise/status`, `anvarea://support/guide`
+
+### Exposed MCP Prompts (7)
+- `full-security-audit`, `audit-suppressions`, `pr-review-checklist`, `executive_security_brief`, `compliance_gap_remediation`, `enterprise_onboarding_checklist`, `incident_triage_report`
 
 ## License
 

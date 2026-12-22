@@ -178,6 +178,28 @@
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
   .muted { color: var(--text-muted); font-size: 13px; }
   .pill-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .badge-ok { background: rgba(34,197,94,0.16); color: #86efac; border: 1px solid rgba(34,197,94,0.35); }
+  .badge-warn { background: rgba(234,179,8,0.16); color: #fde047; border: 1px solid rgba(234,179,8,0.35); }
+  .badge-fail { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); }
+  .badge-muted { background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); }
+  body.light .badge-ok { color: #166534; }
+  body.light .badge-warn { color: #854d0e; }
+  body.light .badge-fail { color: #991b1b; }
+  body.light .badge-muted { color: #334155; }
+  .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .data-table th, .data-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .data-table th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 600; }
+  .data-table tr:last-child td { border-bottom: none; }
+  .table-wrap { overflow-x: auto; }
+  .kv-grid { display: grid; grid-template-columns: 200px 1fr; gap: 8px 14px; font-size: 13px; align-items: start; }
+  @media (max-width: 720px) { .kv-grid { grid-template-columns: 1fr; } }
+  .kv-key { color: var(--text-muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .kv-val { font-family: var(--font-mono); word-break: break-all; font-size: 12.5px; }
+  .kpis-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
+  @media (max-width: 900px) { .kpis-4 { grid-template-columns: repeat(2, 1fr); } }
+  .ent-preview { max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  .ent-section-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); padding: 10px 12px 4px; font-weight: 600; }
+  .mono-sm { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -194,6 +216,10 @@
     <button class="nav-btn" data-view="playground">Live Code Playground</button>
     <button class="nav-btn" data-view="rules">160k Rule Explorer</button>
     <button class="nav-btn" data-view="mcp">MCP Integration</button>
+    <div class="ent-section-label">Enterprise</div>
+    <button class="nav-btn" data-view="enterprise">Enterprise &amp; Pricing</button>
+    <button class="nav-btn" data-view="integrity">Anti-Piracy &amp; Integrity</button>
+    <button class="nav-btn" data-view="compliance">Compliance, MCP &amp; Support</button>
 
     <div class="sidebar-footer">
       <div><span class="status-dot" id="health-dot"></span><strong>Engine Ready</strong></div>
@@ -483,6 +509,261 @@ fn process_payment(path: &str) {
           <div class="finding-head"><span class="tag">tool</span><strong>explain_rule</strong> / <strong>search_rules</strong> / <strong>get_stats</strong></div>
           <div class="finding-msg">Inspect any of the 120,000 rules, search by keyword/language, or read `anvarea://stats` and `anvarea://categories` resources.</div>
         </div>
+      </div>
+    </section>
+
+    <!-- VIEW 6: ENTERPRISE & PRICING -->
+    <section id="view-enterprise" class="view">
+      <div class="page-head">
+        <div>
+          <h2>Enterprise &amp; Pricing</h2>
+          <p>Integer micro-USD per-scan cost calculator (zero floating-point drift), 4-tier plan matrix, and live account balance, usage &amp; invoice viewer.</p>
+        </div>
+        <div class="toolbar" style="margin:0">
+          <span class="badge badge-muted" id="ent-conn-badge">Checking server...</span>
+          <button class="btn-ghost" id="btn-ent-refresh">Refresh Account</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:15px">Interactive Per-Scan Cost Calculator</h3>
+        <div class="controls">
+          <label class="field">Plan Tier
+            <select id="q-plan">
+              <option value="pay_as_you_go">PayAsYouGo</option>
+              <option value="starter">Starter</option>
+              <option value="growth" selected>Growth</option>
+              <option value="enterprise">Enterprise</option>
+            </select>
+          </label>
+          <label class="field">Operation
+            <select id="q-op">
+              <option value="snippet">Snippet</option>
+              <option value="standard_scan" selected>Standard Scan</option>
+              <option value="security_audit">Security Audit</option>
+              <option value="compliance_report">Compliance Report</option>
+              <option value="mcp_report">MCP Report</option>
+            </select>
+          </label>
+          <label class="field">Files
+            <input id="q-files" type="number" min="0" max="1000000" value="250" />
+          </label>
+          <label class="field">LOC Estimate
+            <input id="q-loc" type="number" min="0" max="100000000" value="25000" />
+          </label>
+          <label class="field">Categories (1–8)
+            <input id="q-cats" type="number" min="1" max="8" value="8" />
+          </label>
+          <button class="btn" id="btn-q-calc">Calculate Quote</button>
+        </div>
+        <div id="q-status" class="muted" style="margin-top:10px"></div>
+        <div id="q-result" style="margin-top:14px"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:15px">4-Tier Plan Comparison Matrix</h3>
+        <div class="table-wrap" id="ent-plans-table"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:15px">Metered Operation Unit Rates</h3>
+        <div class="table-wrap" id="ent-ops-table"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card" style="margin:0">
+          <div class="toolbar" style="justify-content:space-between">
+            <h3 style="margin:0;font-size:15px">Credit Balance &amp; Usage Meter</h3>
+            <span class="badge badge-muted" id="ent-usage-badge">Offline</span>
+          </div>
+          <div id="ent-usage-body" class="muted">Configure --enterprise-config when launching `anvarea gui` to view live credits and usage.</div>
+        </div>
+        <div class="card" style="margin:0">
+          <div class="toolbar" style="justify-content:space-between">
+            <h3 style="margin:0;font-size:15px">Itemized Invoice</h3>
+            <button class="btn-ghost" id="btn-ent-inv-dl" disabled>Download JSON</button>
+          </div>
+          <div id="ent-invoice-body" class="muted">Connect an enterprise server to view current billing-period invoice items.</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <h3 style="margin:0 0 10px;font-size:15px">Archived Server Reports</h3>
+        <div id="ent-reports-body" class="muted">Connect an enterprise server to browse archived reports and signed receipts.</div>
+      </div>
+    </section>
+
+    <!-- VIEW 7: ANTI-PIRACY & INTEGRITY -->
+    <section id="view-integrity" class="view">
+      <div class="page-head">
+        <div>
+          <h2>Anti-Piracy &amp; Integrity</h2>
+          <p>Live local Anti-RE telemetry, binary SHA-256 measurement, license/seat posture, and server-side enforcement overview.</p>
+        </div>
+        <div class="toolbar" style="margin:0">
+          <span class="badge badge-muted" id="int-overall-badge">Inspecting...</span>
+          <button class="btn-ghost" id="btn-int-refresh">Re-run Telemetry</button>
+        </div>
+      </div>
+
+      <div class="kpis-4">
+        <div class="kpi"><div class="k-label">Integrity Status</div><div class="k-val" id="int-kpi-ok">-</div></div>
+        <div class="kpi"><div class="k-label">TracerPid</div><div class="k-val" id="int-kpi-tracer">-</div></div>
+        <div class="kpi"><div class="k-label">Hook EnvVars</div><div class="k-val" id="int-kpi-preload">-</div></div>
+        <div class="kpi"><div class="k-label">Timing Anomaly</div><div class="k-val" id="int-kpi-timing">-</div></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card" style="margin:0">
+          <h3 style="margin:0 0 12px;font-size:15px">Local Anti-RE Telemetry</h3>
+          <div id="int-telemetry-kv" class="kv-grid"></div>
+          <div id="int-findings" style="margin-top:12px"></div>
+        </div>
+        <div class="card" style="margin:0">
+          <h3 style="margin:0 0 12px;font-size:15px">License &amp; Server Connection</h3>
+          <div id="int-license-kv" class="kv-grid"></div>
+          <div id="int-server-health" style="margin-top:12px"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <h3 style="margin:0 0 10px;font-size:15px">Server Anti-Piracy Enforcement Overview</h3>
+        <div id="int-overview-list"></div>
+        <div class="muted" style="margin-top:10px">Note: Software-side anti-RE raises tampering cost and provides forensic signals; authoritative entitlement, revocation, nonce replay protection, and Ed25519 permit/receipt signing are strictly enforced server-side.</div>
+      </div>
+    </section>
+
+    <!-- VIEW 8: COMPLIANCE, MCP & SUPPORT -->
+    <section id="view-compliance" class="view">
+      <div class="page-head">
+        <div>
+          <h2>Compliance, MCP &amp; Support</h2>
+          <p>Generate compliance-mapped reports, verify SHA-256 seals &amp; forensic watermarks, inspect all 14 MCP tools &amp; 6 resources, and export sanitized support bundles.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:15px">Compliance Report Generator</h3>
+        <div class="controls">
+          <label class="field">Target Directory
+            <input id="comp-path" type="text" placeholder="/path/to/repo" />
+          </label>
+          <label class="field">Framework
+            <select id="comp-fw">
+              <option value="soc2">SOC 2 Type II</option>
+              <option value="iso27001">ISO/IEC 27001:2022</option>
+              <option value="pci-dss">PCI-DSS v4.0</option>
+              <option value="hipaa">HIPAA Security Rule</option>
+              <option value="nist">NIST SSDF / 800-53</option>
+              <option value="executive">Executive Scorecard</option>
+            </select>
+          </label>
+          <label class="field">Format
+            <select id="comp-fmt">
+              <option value="markdown">Markdown (.md)</option>
+              <option value="html">HTML (.html)</option>
+              <option value="json">JSON (.json)</option>
+              <option value="sarif">SARIF 2.1.0 (.sarif)</option>
+              <option value="csv">CSV (.csv)</option>
+            </select>
+          </label>
+          <label class="field">Min Severity
+            <select id="comp-sev">
+              <option value="info">Info+</option>
+              <option value="low">Low+</option>
+              <option value="medium">Medium+</option>
+              <option value="high">High+</option>
+              <option value="critical">Critical only</option>
+            </select>
+          </label>
+          <label class="field">Organization
+            <input id="comp-org" type="text" placeholder="Optional org name" />
+          </label>
+          <button class="btn" id="btn-comp-gen">Generate Report</button>
+        </div>
+        <div class="toolbar" style="margin-top:10px;margin-bottom:0">
+          <input id="comp-wm" type="text" placeholder="Optional watermark ID (e.g. wm-acme-01)" style="flex:1;min-width:190px" />
+          <input id="comp-rcpt" type="text" placeholder="Optional receipt ID" style="flex:1;min-width:170px" />
+          <input id="comp-max" type="number" min="1" max="500" value="50" style="width:110px" title="Max findings" />
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer">
+            <input id="comp-rem" type="checkbox" checked /> Include remediation
+          </label>
+        </div>
+        <div id="comp-status" class="muted" style="margin-top:10px"></div>
+        <div id="comp-results" style="display:none;margin-top:14px">
+          <div class="kpis-4" id="comp-kpis"></div>
+          <div id="comp-meta" class="kv-grid" style="margin-bottom:12px"></div>
+          <div class="toolbar">
+            <button class="btn-ghost" id="btn-comp-dl">Download Report</button>
+            <button class="btn-ghost" id="btn-comp-to-verify">Send to Verifier</button>
+            <button class="btn-ghost" id="btn-comp-copy-seal">Copy SHA-256 Seal</button>
+          </div>
+          <pre class="code-block ent-preview" id="comp-preview"></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:15px">Forensic Watermark &amp; SHA-256 Seal Verifier</h3>
+        <div class="grid-2" style="margin-bottom:10px">
+          <label class="field">Expected SHA-256 Seal (optional)
+            <input id="ver-sha" type="text" placeholder="64-hex SHA-256 digest" />
+          </label>
+          <label class="field">Expected Watermark ID (optional)
+            <input id="ver-wm" type="text" placeholder="e.g. wm-..." />
+          </label>
+        </div>
+        <label class="field" style="margin-bottom:10px">Report Content
+          <textarea id="ver-content" rows="5" placeholder="Paste generated Markdown, HTML, JSON, SARIF, or CSV report content here..."></textarea>
+        </label>
+        <div class="toolbar">
+          <button class="btn" id="btn-ver-run">Verify Integrity</button>
+          <span id="ver-status" class="muted"></span>
+        </div>
+        <div id="ver-result"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px;font-size:15px">MCP Server Guide — 14 Tools, 6 Resources &amp; 7 Prompts</h3>
+        <p class="muted" style="margin:0 0 10px">Supports both newline-delimited and Content-Length JSON-RPC 2.0 stdio framing (strictly read-only on source files).</p>
+        <pre class="code-block" id="mcp-ent-snippet">{
+  "mcpServers": {
+    "anvarea": {
+      "command": "anvarea",
+      "args": ["mcp"]
+    }
+  }
+}</pre>
+        <div class="toolbar" style="margin-top:10px">
+          <button class="btn-ghost" id="btn-copy-mcp-ent">Copy Config JSON</button>
+          <span id="copy-msg-ent" class="muted"></span>
+        </div>
+        <h4 style="margin:14px 0 8px;font-size:13.5px">Tools (14)</h4>
+        <div class="table-wrap" id="mcp-tools-table"></div>
+        <h4 style="margin:16px 0 8px;font-size:13.5px">Resources (6)</h4>
+        <div class="table-wrap" id="mcp-resources-table"></div>
+        <h4 style="margin:16px 0 8px;font-size:13.5px">Prompts (7)</h4>
+        <div class="table-wrap" id="mcp-prompts-table"></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar" style="justify-content:space-between">
+          <div>
+            <h3 style="margin:0;font-size:15px">One-Click Sanitized Support Bundle</h3>
+            <div class="muted">API keys, secrets, and tokens are automatically redacted before export.</div>
+          </div>
+          <span class="badge badge-ok">Secret Redaction Active</span>
+        </div>
+        <label class="field" style="margin-bottom:10px">Optional Diagnostic Notes
+          <textarea id="sb-notes" rows="2" placeholder="Describe the issue, CI runner environment, or relevant receipt ID (never paste secrets)..."></textarea>
+        </label>
+        <div class="toolbar">
+          <button class="btn" id="btn-sb-gen">Generate Support Bundle</button>
+          <button class="btn-ghost" id="btn-sb-dl-md" disabled>Download Markdown</button>
+          <button class="btn-ghost" id="btn-sb-dl-json" disabled>Download JSON</button>
+          <button class="btn-ghost" id="btn-sb-toggle" disabled>Show JSON</button>
+          <span id="sb-status" class="muted"></span>
+        </div>
+        <pre class="code-block ent-preview" id="sb-preview" style="display:none"></pre>
       </div>
     </section>
   </main>
@@ -852,6 +1133,603 @@ $('btn-sec-md').addEventListener('click', async () => {
   const res = await fetch('/api/export/security-markdown', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(lastSecReport) });
   downloadBlob(await res.text(), 'anvarea-security-audit.md', 'text/markdown');
 });
+
+// ================= ENTERPRISE TABS (ZERO innerHTML) =================
+(function initEnterpriseTabs() {
+  function clearEl(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+  function el(tag, props, children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v === null || v === undefined) continue;
+        if (k === 'className') node.className = v;
+        else if (k === 'text') node.textContent = String(v);
+        else node.setAttribute(k, String(v));
+      }
+    }
+    if (Array.isArray(children)) {
+      for (const c of children) {
+        if (c === null || c === undefined) continue;
+        node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+      }
+    }
+    return node;
+  }
+  function fmtMicro(micro) {
+    if (micro === null || micro === undefined) return '-';
+    const n = Number(micro);
+    if (!Number.isFinite(n)) return String(micro);
+    const neg = n < 0;
+    const abs = Math.abs(Math.trunc(n));
+    const dollars = Math.floor(abs / 1000000);
+    const rem = String(abs % 1000000).padStart(6, '0').replace(/0+$/, '');
+    const dec = rem.length < 2 ? (rem + '00').slice(0, 2) : rem;
+    return (neg ? '-' : '') + '$' + dollars.toLocaleString() + '.' + dec;
+  }
+  function makeKv(container, pairs) {
+    clearEl(container);
+    for (const [k, v] of pairs) {
+      container.appendChild(el('div', { className: 'kv-key', text: k }));
+      const valNode = (v && typeof v === 'object' && v.nodeType === 1)
+        ? v
+        : el('div', { className: 'kv-val', text: (v === null || v === undefined || v === '') ? '—' : String(v) });
+      container.appendChild(valNode);
+    }
+  }
+  function makeTable(container, headers, rows) {
+    clearEl(container);
+    const thead = el('thead', null, [el('tr', null, headers.map(h => el('th', { text: h })))]);
+    const tbody = el('tbody', null, rows.map(row =>
+      el('tr', null, row.map(cell => {
+        const td = el('td');
+        if (cell && typeof cell === 'object' && cell.nodeType === 1) td.appendChild(cell);
+        else td.textContent = (cell === null || cell === undefined) ? '—' : String(cell);
+        return td;
+      }))
+    ));
+    container.appendChild(el('table', { className: 'data-table' }, [thead, tbody]));
+  }
+  function makeKpi(label, val, color) {
+    const valEl = el('div', { className: 'k-val', text: String(val) });
+    if (color) valEl.style.color = color;
+    return el('div', { className: 'kpi' }, [
+      el('div', { className: 'k-label', text: label }),
+      valEl,
+    ]);
+  }
+  function makeBadge(text, variant) {
+    return el('span', { className: 'badge ' + variant, text: text });
+  }
+  function fmtEpoch(sec) {
+    if (!sec) return '—';
+    const d = new Date(Number(sec) * 1000);
+    return Number.isNaN(d.getTime()) ? String(sec) : d.toISOString();
+  }
+
+  let pricingLoaded = false;
+  let lastInvoice = null;
+  let lastCompReport = null;
+  let lastSupportBundle = null;
+  let sbShowJson = false;
+
+  // Populate compliance path from default_path
+  fetch('/api/stats').then(r => r.json()).then(d => {
+    if ($('comp-path') && !$('comp-path').value && d.default_path) $('comp-path').value = d.default_path;
+  }).catch(() => {});
+
+  // Populate static MCP guide tables safely
+  const MCP_TOOLS = [
+    ['scan_directory', 'Core', 'Scan a local directory with category, tier, severity, and language filters'],
+    ['scan_snippet', 'Core', 'Audit an in-memory code snippet before writing or committing it'],
+    ['security_audit', 'Core', 'OWASP Top 10 + CWE audit with CI/CD, Docker, manifest & secret posture checks'],
+    ['explain_rule', 'Core', 'Inspect a rule regex, scope, language group, and rationale'],
+    ['search_rules', 'Core', 'Search rules by keyword, category, language, or tier'],
+    ['get_stats', 'Core', 'Return rule counts by category, severity, and language group'],
+    ['generate_report', 'Enterprise', 'Generate SOC 2, ISO 27001, PCI-DSS, HIPAA, NIST, or Executive report'],
+    ['compliance_audit', 'Enterprise', 'Evaluate repository posture against a selected compliance framework'],
+    ['estimate_scan_cost', 'Enterprise', 'Calculate exact integer micro-USD quote for a plan and operation'],
+    ['enterprise_status', 'Enterprise', 'Collect anti-RE telemetry and sanitized enterprise connection status'],
+    ['verify_report', 'Enterprise', 'Verify a report SHA-256 integrity seal and forensic watermark'],
+    ['support_bundle', 'Enterprise', 'Build a secret-redacted JSON or Markdown diagnostic support bundle'],
+    ['export_sarif_report', 'Enterprise', 'Export compliance-enriched SARIF 2.1.0 output'],
+    ['list_server_reports', 'Enterprise', 'List archived scan reports on the configured enterprise server'],
+  ];
+  makeTable($('mcp-tools-table'), ['Tool', 'Group', 'Description'], MCP_TOOLS.map(([n, g, d]) => [
+    el('span', { className: 'mono-sm', text: n }),
+    makeBadge(g, g === 'Core' ? 'badge-muted' : 'badge-ok'),
+    d,
+  ]));
+  const MCP_RESOURCES = [
+    ['anvarea://stats', 'Core', 'Engine rule distribution statistics'],
+    ['anvarea://categories', 'Core', 'All 8 static-analysis categories and descriptions'],
+    ['anvarea://pricing', 'Enterprise', 'Live integer micro-USD pricing catalog'],
+    ['anvarea://compliance-frameworks', 'Enterprise', 'Control mappings for all 6 compliance frameworks'],
+    ['anvarea://enterprise/status', 'Enterprise', 'Local telemetry and sanitized enterprise status'],
+    ['anvarea://support/guide', 'Enterprise', 'Troubleshooting and support bundle guide'],
+  ];
+  makeTable($('mcp-resources-table'), ['URI', 'Group', 'Purpose'], MCP_RESOURCES.map(([u, g, p]) => [
+    el('span', { className: 'mono-sm', text: u }),
+    makeBadge(g, g === 'Core' ? 'badge-muted' : 'badge-ok'),
+    p,
+  ]));
+  const MCP_PROMPTS = [
+    ['full-security-audit', 'Core', 'End-to-end repository security audit workflow'],
+    ['audit-suppressions', 'Core', 'Review #[allow], eslint-disable, noqa, and security suppressions'],
+    ['pr-review-checklist', 'Core', 'Pull request static & security review checklist'],
+    ['executive_security_brief', 'Enterprise', 'Board-ready security posture brief with grade & SLAs'],
+    ['compliance_gap_remediation', 'Enterprise', 'Actionable remediation plan for failing compliance controls'],
+    ['enterprise_onboarding_checklist', 'Enterprise', 'Tenant setup, allowlist, seat activation & TLS rollout checklist'],
+    ['incident_triage_report', 'Enterprise', 'Structured triage summary for anti-piracy or security alerts'],
+  ];
+  makeTable($('mcp-prompts-table'), ['Prompt', 'Group', 'Description'], MCP_PROMPTS.map(([n, g, d]) => [
+    el('span', { className: 'mono-sm', text: n }),
+    makeBadge(g, g === 'Core' ? 'badge-muted' : 'badge-ok'),
+    d,
+  ]));
+
+  // Static overview for Anti-Piracy & Integrity tab
+  const ENF_ITEMS = [
+    ['Two-Phase Ed25519 Verification', 'Challenge-response authorization (POST /v1/auth/challenge → /v1/scan/authorize → /v1/scan/complete) with pinned server public key.'],
+    ['Binary SHA-256 Allowlist', 'When --require-binary-allowlist is enabled, modified binaries receive HTTP 403 and log a tamper alert.'],
+    ['Seat Binding & Limit Check', 'Device machine fingerprints are bound up to max_seats; overflow returns HTTP 403 and logs seat_limit_exceeded.'],
+    ['Single-Use Nonce Replay Defense', 'Each expiring challenge nonce is consumed atomically on authorize; replays fail with HTTP 403 and alert.'],
+    ['Hash-Chained Billing Ledger', 'Append-only billing entries link prev_hash → entry_hash so tampering is detected via /v1/admin/ledger.'],
+    ['ClockGuard & Forensic Watermarks', 'Client rejects wall-clock rollbacks > 300s; exported reports carry format-safe traceable watermarks.'],
+  ];
+  const ovList = $('int-overview-list');
+  clearEl(ovList);
+  for (const [title, desc] of ENF_ITEMS) {
+    ovList.appendChild(el('div', { className: 'finding' }, [
+      el('div', { className: 'finding-head' }, [makeBadge('enforced', 'badge-ok'), el('strong', { text: title })]),
+      el('div', { className: 'finding-msg', text: desc }),
+    ]));
+  }
+
+  // Lazy load when switching tabs
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.view === 'enterprise') {
+        if (!pricingLoaded) loadPricing();
+        loadEnterpriseAccount();
+      } else if (btn.dataset.view === 'integrity') {
+        loadIntegrityStatus();
+      }
+    });
+  });
+
+  async function loadPricing() {
+    try {
+      const res = await fetch('/api/enterprise/pricing');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load pricing');
+      pricingLoaded = true;
+      const plans = data.plans || [];
+      makeTable(
+        $('ent-plans-table'),
+        ['Plan', 'ID', 'Monthly Base', 'Included Scans', 'Discount'],
+        plans.map(p => [
+          el('strong', { text: p.display_name || p.id || '-' }),
+          el('span', { className: 'mono-sm', text: p.id || '-' }),
+          p.monthly_base_display || fmtMicro(p.monthly_base_micro_usd),
+          p.included_scans !== undefined ? Number(p.included_scans).toLocaleString() : '—',
+          p.discount_bps !== undefined ? (Number(p.discount_bps) / 100).toFixed(2) + '%' : '—',
+        ])
+      );
+      const ops = data.operations || [];
+      makeTable(
+        $('ent-ops-table'),
+        ['Operation', 'ID', 'Base Fee', 'Per File', 'Per 1k LOC', 'Multiplier'],
+        ops.map(o => [
+          el('strong', { text: o.display_name || o.id || '-' }),
+          el('span', { className: 'mono-sm', text: o.id || '-' }),
+          o.base_display || fmtMicro(o.base_micro_usd),
+          fmtMicro(o.per_file_micro_usd),
+          fmtMicro(o.per_1k_loc_micro_usd),
+          o.multiplier_bps !== undefined ? (Number(o.multiplier_bps) / 10000).toFixed(2) + 'x' : '—',
+        ])
+      );
+    } catch (err) {
+      clearEl($('ent-plans-table'));
+      $('ent-plans-table').appendChild(el('div', { className: 'muted', text: 'Failed to load pricing: ' + err.message }));
+    }
+  }
+
+  async function calcQuote() {
+    const btn = $('btn-q-calc');
+    btn.disabled = true;
+    $('q-status').textContent = 'Calculating integer micro-USD quote...';
+    try {
+      const res = await fetch('/api/enterprise/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plan: $('q-plan').value,
+          operation: $('q-op').value,
+          files: Math.max(0, parseInt($('q-files').value || '0', 10) || 0),
+          loc: Math.max(0, parseInt($('q-loc').value || '0', 10) || 0),
+          categories: Math.min(8, Math.max(1, parseInt($('q-cats').value || '8', 10) || 8)),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Quote failed');
+      const box = $('q-result');
+      clearEl(box);
+      const q = data.quote || data;
+      const totalStr = q.total_display || data.total_formatted || fmtMicro(q.total_micro_usd);
+      box.appendChild(el('div', { className: 'kpis-4' }, [
+        makeKpi('Estimated Total', totalStr, 'var(--ok)'),
+        makeKpi('Total (micro-USD)', q.total_micro_usd !== undefined ? Number(q.total_micro_usd).toLocaleString() : '—'),
+        makeKpi('Subtotal', q.subtotal_micro_usd !== undefined ? fmtMicro(q.subtotal_micro_usd) : (q.raw_micro_usd !== undefined ? fmtMicro(q.raw_micro_usd) : '—')),
+        makeKpi('Plan Discount', q.discount_micro_usd !== undefined ? '-' + fmtMicro(q.discount_micro_usd) : (q.discount_bps !== undefined ? (Number(q.discount_bps) / 100).toFixed(2) + '%' : '—')),
+      ]));
+      const kv = el('div', { className: 'kv-grid' });
+      const entries = Object.entries(q).map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v)]);
+      makeKv(kv, entries);
+      box.appendChild(kv);
+      $('q-status').textContent = 'Exact integer quote calculated (zero floating-point math).';
+    } catch (err) {
+      $('q-status').textContent = 'Error: ' + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $('btn-q-calc').addEventListener('click', calcQuote);
+
+  async function loadEnterpriseAccount() {
+    const connBadge = $('ent-conn-badge');
+    const usageBadge = $('ent-usage-badge');
+    try {
+      const [uRes, iRes, rRes] = await Promise.all([
+        fetch('/api/enterprise/usage'),
+        fetch('/api/enterprise/invoice'),
+        fetch('/api/enterprise/reports'),
+      ]);
+      const uData = await uRes.json();
+      const iData = await iRes.json();
+      const rData = await rRes.json();
+
+      if (!uData.connected) {
+        connBadge.className = 'badge badge-muted';
+        connBadge.textContent = 'Standalone / Offline';
+        usageBadge.className = 'badge badge-muted';
+        usageBadge.textContent = 'Offline';
+        clearEl($('ent-usage-body'));
+        $('ent-usage-body').appendChild(el('div', { className: 'muted', text: uData.error || uData.message || 'Enterprise server not configured. Pass --enterprise-config to enable live metering.' }));
+      } else {
+        connBadge.className = 'badge badge-ok';
+        connBadge.textContent = 'Connected';
+        usageBadge.className = 'badge badge-ok';
+        usageBadge.textContent = 'Live';
+        const u = uData.usage || uData;
+        const body = $('ent-usage-body');
+        clearEl(body);
+        const bal = u.balance_micro_usd ?? u.credit_balance_micro_usd ?? u.credits_micro_usd;
+        const used = u.scans_used ?? u.used_scans ?? 0;
+        const inc = u.included_scans ?? u.included_scans_total ?? 0;
+        const kv = el('div', { className: 'kv-grid' });
+        const pairs = [];
+        if (u.tenant_id) pairs.push(['Tenant ID', u.tenant_id]);
+        if (u.plan) pairs.push(['Plan', u.plan]);
+        if (bal !== undefined) pairs.push(['Prepaid Balance', fmtMicro(bal) + ' (' + Number(bal).toLocaleString() + ' µUSD)']);
+        if (u.spent_micro_usd !== undefined) pairs.push(['Total Spent', fmtMicro(u.spent_micro_usd)]);
+        pairs.push(['Included Scans', Number(used).toLocaleString() + ' / ' + Number(inc).toLocaleString()]);
+        for (const [k, v] of Object.entries(u)) {
+          if (['tenant_id','plan','balance_micro_usd','credit_balance_micro_usd','credits_micro_usd','spent_micro_usd','scans_used','used_scans','included_scans','included_scans_total'].includes(k)) continue;
+          if (v !== null && typeof v !== 'object') pairs.push([k, String(v)]);
+        }
+        makeKv(kv, pairs);
+        body.appendChild(kv);
+        if (Number(inc) > 0) {
+          const pct = Math.min(100, Math.round((Number(used) / Number(inc)) * 100));
+          const track = el('div', { className: 'bar-track', style: 'margin-top:12px' }, [
+            el('div', { className: 'bar-fill', style: 'width:' + pct + '%' }),
+          ]);
+          body.appendChild(el('div', { className: 'muted', style: 'margin-top:10px', text: 'Included scan utilization: ' + pct + '%' }));
+          body.appendChild(track);
+        }
+      }
+
+      const invBody = $('ent-invoice-body');
+      clearEl(invBody);
+      if (!iData.connected || !iData.invoice) {
+        lastInvoice = null;
+        $('btn-ent-inv-dl').disabled = true;
+        invBody.appendChild(el('div', { className: 'muted', text: iData.error || iData.message || 'No invoice available while offline.' }));
+      } else {
+        lastInvoice = iData.invoice;
+        $('btn-ent-inv-dl').disabled = false;
+        const inv = iData.invoice;
+        const kv = el('div', { className: 'kv-grid' });
+        const pairs = [];
+        for (const [k, v] of Object.entries(inv)) {
+          if (k === 'line_items' || k === 'items' || k === 'entries') continue;
+          if (k.endsWith('_micro_usd')) pairs.push([k, fmtMicro(v)]);
+          else if (v !== null && typeof v !== 'object') pairs.push([k, String(v)]);
+        }
+        makeKv(kv, pairs);
+        invBody.appendChild(kv);
+        const items = inv.line_items || inv.items || inv.entries;
+        if (Array.isArray(items) && items.length) {
+          const wrap = el('div', { className: 'table-wrap', style: 'margin-top:12px' });
+          makeTable(wrap, ['Description', 'Amount'], items.slice(0, 20).map(it => [
+            it.operation || it.description || it.scan_id || JSON.stringify(it).slice(0, 60),
+            it.amount_micro_usd !== undefined ? fmtMicro(it.amount_micro_usd) : (it.cost_micro_usd !== undefined ? fmtMicro(it.cost_micro_usd) : '—'),
+          ]));
+          invBody.appendChild(wrap);
+        }
+      }
+
+      const repBody = $('ent-reports-body');
+      clearEl(repBody);
+      const reps = Array.isArray(rData.reports) ? rData.reports : (rData.reports && Array.isArray(rData.reports.reports) ? rData.reports.reports : []);
+      if (!rData.connected) {
+        repBody.appendChild(el('div', { className: 'muted', text: rData.error || rData.message || 'Connect an enterprise server to browse archived reports.' }));
+      } else if (!reps.length) {
+        repBody.appendChild(el('div', { className: 'muted', text: 'Connected — no archived reports yet.' }));
+      } else {
+        const wrap = el('div', { className: 'table-wrap' });
+        makeTable(wrap, ['Report ID', 'Format', 'Findings', 'SHA-256'], reps.slice(0, 50).map(r => [
+          el('span', { className: 'mono-sm', text: r.report_id || r.id || '-' }),
+          r.report_format || r.format || '-',
+          r.findings_count !== undefined ? String(r.findings_count) : '—',
+          el('span', { className: 'mono-sm', text: r.report_sha256 ? String(r.report_sha256).slice(0, 16) + '…' : '—' }),
+        ]));
+        repBody.appendChild(wrap);
+      }
+    } catch (err) {
+      connBadge.className = 'badge badge-fail';
+      connBadge.textContent = 'Error';
+      clearEl($('ent-usage-body'));
+      $('ent-usage-body').appendChild(el('div', { className: 'muted', text: 'Account fetch error: ' + err.message }));
+    }
+  }
+  $('btn-ent-refresh').addEventListener('click', () => { loadPricing(); loadEnterpriseAccount(); });
+  $('btn-ent-inv-dl').addEventListener('click', () => {
+    if (lastInvoice) downloadBlob(JSON.stringify(lastInvoice, null, 2), 'anvarea-invoice.json', 'application/json');
+  });
+
+  async function loadIntegrityStatus() {
+    const badge = $('int-overall-badge');
+    badge.className = 'badge badge-muted';
+    badge.textContent = 'Inspecting...';
+    try {
+      const res = await fetch('/api/enterprise/status');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Status failed');
+      const t = data.telemetry || {};
+      const e = data.enterprise || {};
+
+      const ok = Boolean(t.integrity_ok);
+      badge.className = 'badge ' + (ok ? 'badge-ok' : 'badge-fail');
+      badge.textContent = ok ? 'Integrity OK' : 'Tamper / Hook Signal';
+
+      $('int-kpi-ok').textContent = ok ? 'PASS' : 'FLAG';
+      $('int-kpi-ok').style.color = ok ? 'var(--ok)' : 'var(--crit)';
+      $('int-kpi-tracer').textContent = String(t.tracer_pid ?? 0);
+      $('int-kpi-tracer').style.color = t.debugger_detected ? 'var(--crit)' : 'var(--ok)';
+      const envCount = Array.isArray(t.suspicious_env_vars) ? t.suspicious_env_vars.length : 0;
+      $('int-kpi-preload').textContent = t.preload_detected ? ('YES (' + envCount + ')') : 'NONE';
+      $('int-kpi-preload').style.color = t.preload_detected ? 'var(--crit)' : 'var(--ok)';
+      $('int-kpi-timing').textContent = t.timing_anomaly ? 'ANOMALY' : 'NORMAL';
+      $('int-kpi-timing').style.color = t.timing_anomaly ? 'var(--med)' : 'var(--ok)';
+
+      makeKv($('int-telemetry-kv'), [
+        ['Binary Path', t.binary_path || '—'],
+        ['Binary SHA-256', t.binary_sha256 || '—'],
+        ['Rule Merkle Root', t.rule_merkle_root || '—'],
+        ['Machine Fingerprint', t.machine_fingerprint || '—'],
+        ['Debugger Detected', t.debugger_detected ? 'true' : 'false'],
+        ['Hook Env Vars', envCount ? t.suspicious_env_vars.join(', ') : '(none)'],
+        ['Strict Mode', t.strict_mode ? 'enabled' : 'telemetry-only'],
+        ['Collected At (UTC)', fmtEpoch(t.collected_at_epoch_s)],
+      ]);
+
+      const fWrap = $('int-findings');
+      clearEl(fWrap);
+      if (Array.isArray(t.findings) && t.findings.length) {
+        for (const msg of t.findings) {
+          fWrap.appendChild(el('div', { className: 'sample', text: msg }));
+        }
+      } else {
+        fWrap.appendChild(el('div', { className: 'muted', text: 'No local anti-RE anomalies detected.' }));
+      }
+
+      const apiNode = makeBadge(e.api_key_configured ? 'Configured (redacted)' : 'Not configured', e.api_key_configured ? 'badge-ok' : 'badge-muted');
+      const connNode = makeBadge(e.connected ? 'Connected' : (e.configured ? 'Unreachable' : 'Standalone'), e.connected ? 'badge-ok' : (e.configured ? 'badge-warn' : 'badge-muted'));
+      makeKv($('int-license-kv'), [
+        ['Connection State', connNode],
+        ['Server URL', e.server_url || '—'],
+        ['Tenant ID', e.tenant_id || '—'],
+        ['License ID', e.license_id || '—'],
+        ['Pinned Ed25519 Key', e.server_public_key_hex || '—'],
+        ['API Key', apiNode],
+        ['Strict Anti-RE', e.strict_anti_re ? 'true' : 'false'],
+      ]);
+      const hWrap = $('int-server-health');
+      clearEl(hWrap);
+      if (e.error) {
+        hWrap.appendChild(el('div', { className: 'sample', text: 'Server status: ' + e.error }));
+      } else if (e.server_health) {
+        hWrap.appendChild(el('pre', { className: 'code-block ent-preview', text: JSON.stringify(e.server_health, null, 2) }));
+      }
+    } catch (err) {
+      badge.className = 'badge badge-fail';
+      badge.textContent = 'Error';
+      clearEl($('int-findings'));
+      $('int-findings').appendChild(el('div', { className: 'muted', text: 'Telemetry error: ' + err.message }));
+    }
+  }
+  $('btn-int-refresh').addEventListener('click', loadIntegrityStatus);
+
+  // Compliance Report Generator
+  $('btn-comp-gen').addEventListener('click', async () => {
+    const btn = $('btn-comp-gen');
+    btn.disabled = true;
+    $('comp-status').textContent = 'Running security audit and generating compliance report...';
+    try {
+      const res = await fetch('/api/enterprise/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: $('comp-path').value.trim(),
+          framework: $('comp-fw').value,
+          format: $('comp-fmt').value,
+          min_severity: $('comp-sev').value,
+          organization: $('comp-org').value.trim() || null,
+          watermark_id: $('comp-wm').value.trim() || null,
+          receipt_id: $('comp-rcpt').value.trim() || null,
+          include_remediation: $('comp-rem').checked,
+          max_findings: Math.min(500, Math.max(1, parseInt($('comp-max').value || '50', 10) || 50)),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Report generation failed');
+      lastCompReport = data;
+      $('comp-results').style.display = 'block';
+      const kpis = $('comp-kpis');
+      clearEl(kpis);
+      const score = Number(data.score ?? 0);
+      kpis.appendChild(makeKpi('Score / Grade', score + ' (' + (data.grade || '-') + ')', score >= 85 ? 'var(--ok)' : score >= 60 ? 'var(--med)' : 'var(--crit)'));
+      kpis.appendChild(makeKpi('Passing Controls', (data.controls_passing ?? 0) + ' / ' + (data.controls_total ?? 0), 'var(--ok)'));
+      kpis.appendChild(makeKpi('Warning Controls', data.controls_warning ?? 0, 'var(--med)'));
+      kpis.appendChild(makeKpi('Failing Controls', data.controls_failing ?? 0, (data.controls_failing ?? 0) > 0 ? 'var(--crit)' : 'var(--ok)'));
+      makeKv($('comp-meta'), [
+        ['Report ID', data.report_id || '—'],
+        ['Framework / Format', (data.framework || '—') + ' / ' + (data.format || '—')],
+        ['SHA-256 Seal', data.sha256_seal || '—'],
+        ['Watermark ID', data.watermark_id || '(none)'],
+        ['Findings Count', String(data.findings_count ?? 0)],
+        ['Generated At (UTC)', fmtEpoch(data.generated_at_epoch_s)],
+      ]);
+      $('comp-preview').textContent = data.content || '';
+      $('comp-status').textContent = 'Report generated with SHA-256 seal' + (data.watermark_id ? ' and forensic watermark.' : '.');
+    } catch (err) {
+      $('comp-status').textContent = 'Error: ' + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btn-comp-dl').addEventListener('click', () => {
+    if (!lastCompReport) return;
+    const ext = lastCompReport.extension || (lastCompReport.format === 'markdown' ? 'md' : (lastCompReport.format || 'txt'));
+    const mime = lastCompReport.mime || 'text/plain; charset=utf-8';
+    const name = 'anvarea-' + (lastCompReport.framework || 'report') + '.' + ext;
+    downloadBlob(lastCompReport.content || '', name, mime);
+  });
+  $('btn-comp-to-verify').addEventListener('click', () => {
+    if (!lastCompReport) return;
+    $('ver-content').value = lastCompReport.content || '';
+    $('ver-sha').value = lastCompReport.sha256_seal || '';
+    $('ver-wm').value = lastCompReport.watermark_id || '';
+    $('ver-status').textContent = 'Loaded generated report into verifier.';
+  });
+  $('btn-comp-copy-seal').addEventListener('click', async () => {
+    if (!lastCompReport || !lastCompReport.sha256_seal) return;
+    try {
+      await navigator.clipboard.writeText(lastCompReport.sha256_seal);
+      $('comp-status').textContent = 'Copied SHA-256 seal to clipboard.';
+    } catch {
+      $('comp-status').textContent = 'Copy the SHA-256 seal directly from the metadata table.';
+    }
+  });
+
+  // Watermark & Seal Verifier
+  $('btn-ver-run').addEventListener('click', async () => {
+    const btn = $('btn-ver-run');
+    btn.disabled = true;
+    $('ver-status').textContent = 'Verifying SHA-256 seal & watermark...';
+    try {
+      const res = await fetch('/api/enterprise/verify-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          content: $('ver-content').value,
+          expected_sha256: $('ver-sha').value.trim() || null,
+          expected_watermark: $('ver-wm').value.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Verification failed');
+      const box = $('ver-result');
+      clearEl(box);
+      const kv = el('div', { className: 'kv-grid', style: 'margin-top:10px' });
+      const pairs = [];
+      for (const [k, v] of Object.entries(data)) {
+        if (typeof v === 'boolean') {
+          pairs.push([k, makeBadge(v ? 'PASS' : 'FAIL', v ? 'badge-ok' : 'badge-fail')]);
+        } else {
+          pairs.push([k, v === null || v === undefined ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v))]);
+        }
+      }
+      makeKv(kv, pairs);
+      box.appendChild(kv);
+      $('ver-status').textContent = 'Verification complete.';
+    } catch (err) {
+      $('ver-status').textContent = 'Error: ' + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Copy MCP config in enterprise tab
+  $('btn-copy-mcp-ent').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('mcp-ent-snippet').textContent);
+      $('copy-msg-ent').textContent = 'Copied to clipboard!';
+    } catch {
+      $('copy-msg-ent').textContent = 'Select and copy the snippet above.';
+    }
+  });
+
+  // Support Bundle
+  function renderSupportPreview() {
+    if (!lastSupportBundle) return;
+    const pre = $('sb-preview');
+    pre.style.display = 'block';
+    pre.textContent = sbShowJson
+      ? JSON.stringify(lastSupportBundle.bundle, null, 2)
+      : (lastSupportBundle.markdown || '');
+    $('btn-sb-toggle').textContent = sbShowJson ? 'Show Markdown' : 'Show JSON';
+  }
+  $('btn-sb-gen').addEventListener('click', async () => {
+    const btn = $('btn-sb-gen');
+    btn.disabled = true;
+    $('sb-status').textContent = 'Building sanitized support bundle...';
+    try {
+      const res = await fetch('/api/enterprise/support-bundle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notes: $('sb-notes').value.trim() || null }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Support bundle failed');
+      lastSupportBundle = data;
+      sbShowJson = false;
+      $('btn-sb-dl-md').disabled = false;
+      $('btn-sb-dl-json').disabled = false;
+      $('btn-sb-toggle').disabled = false;
+      renderSupportPreview();
+      $('sb-status').textContent = 'Sanitized support bundle ready (secrets redacted).';
+    } catch (err) {
+      $('sb-status').textContent = 'Error: ' + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('btn-sb-toggle').addEventListener('click', () => {
+    sbShowJson = !sbShowJson;
+    renderSupportPreview();
+  });
+  $('btn-sb-dl-md').addEventListener('click', () => {
+    if (lastSupportBundle) downloadBlob(lastSupportBundle.markdown || '', 'anvarea-support-bundle.md', 'text/markdown');
+  });
+  $('btn-sb-dl-json').addEventListener('click', () => {
+    if (lastSupportBundle) downloadBlob(JSON.stringify(lastSupportBundle.bundle, null, 2), 'anvarea-support-bundle.json', 'application/json');
+  });
+})();
 </script>
 </body>
 </html>

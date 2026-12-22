@@ -538,9 +538,34 @@ fn run_posture_checks(root: &Path, files: &[String]) -> Vec<SecurityPostureFindi
 
 fn inspect_github_workflow(rel: &str, content: &str, out: &mut Vec<SecurityPostureFinding>) {
     let has_pr_target = content.contains("pull_request_target");
+    let mut run_block_indent: Option<usize> = None;
     for (idx, line) in content.lines().enumerate() {
+        let indent = line.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
         let trimmed = line.trim();
         let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut in_run_line = false;
+        if let Some(base_indent) = run_block_indent {
+            if indent > base_indent {
+                in_run_line = true;
+            } else {
+                run_block_indent = None;
+            }
+        }
+        if !in_run_line {
+            let key_part = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+            if let Some(rest) = key_part.strip_prefix("run:") {
+                let rhs = rest.trim();
+                let key_indent = indent + usize::from(trimmed.starts_with("- ")) * 2;
+                if matches!(rhs, "|" | ">" | "|-" | ">-" | "|+" | ">+") || rhs.is_empty() {
+                    run_block_indent = Some(key_indent);
+                } else {
+                    in_run_line = true;
+                }
+            }
+        }
         if has_pr_target && lower.contains("github.event.pull_request.head.") {
             out.push(SecurityPostureFinding {
                 id: "POSTURE-002".to_string(),
@@ -555,11 +580,13 @@ fn inspect_github_workflow(rel: &str, content: &str, out: &mut Vec<SecurityPostu
                 evidence: trimmed.chars().take(120).collect(),
             });
         }
-        if lower.contains("github.event.issue.title")
-            || lower.contains("github.event.issue.body")
-            || lower.contains("github.event.pull_request.title")
-            || lower.contains("github.event.pull_request.body")
-            || lower.contains("github.event.comment.body")
+        if in_run_line
+            && lower.contains("${{")
+            && (lower.contains("github.event.issue.title")
+                || lower.contains("github.event.issue.body")
+                || lower.contains("github.event.pull_request.title")
+                || lower.contains("github.event.pull_request.body")
+                || lower.contains("github.event.comment.body"))
         {
             out.push(SecurityPostureFinding {
                 id: "POSTURE-002B".to_string(),
@@ -663,6 +690,9 @@ fn inspect_dockerfile(rel: &str, content: &str, out: &mut Vec<SecurityPostureFin
 fn inspect_docker_compose(rel: &str, content: &str, out: &mut Vec<SecurityPostureFinding>) {
     for (idx, line) in content.lines().enumerate() {
         let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
         let lower = trimmed.to_ascii_lowercase();
         if lower.contains("privileged: true") || lower.contains("/var/run/docker.sock") {
             out.push(SecurityPostureFinding {
@@ -1099,6 +1129,31 @@ mod tests {
         assert!(out.iter().any(|f| f.id == "POSTURE-004"));
         assert!(out.iter().any(|f| f.id == "POSTURE-003"));
         assert!(out.iter().any(|f| f.id == "POSTURE-002B"));
+
+        let mut safe_wf_out = Vec::new();
+        inspect_github_workflow(
+            ".github/workflows/vouch.yml",
+            "jobs:\n  vouch:\n    if: github.event.comment.body == '/vouch'\n    steps:\n      - run: echo ok\n",
+            &mut safe_wf_out,
+        );
+        assert!(!safe_wf_out.iter().any(|f| f.id == "POSTURE-002B"));
+
+        let mut multiline_wf_out = Vec::new();
+        inspect_github_workflow(
+            ".github/workflows/comment.yml",
+            "jobs:\n  c:\n    steps:\n      - name: echo\n        run: |\n          echo \"${{ github.event.comment.body }}\"\n",
+            &mut multiline_wf_out,
+        );
+        assert!(multiline_wf_out.iter().any(|f| f.id == "POSTURE-002B"));
+
+        let mut compose_out = Vec::new();
+        inspect_docker_compose(
+            "docker-compose.yml",
+            "services:\n  app:\n    # previously mounted /var/run/docker.sock\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n",
+            &mut compose_out,
+        );
+        assert_eq!(compose_out.len(), 1);
+        assert_eq!(compose_out[0].line, Some(5));
 
         let mut df_out = Vec::new();
         inspect_dockerfile("Dockerfile", "FROM node:latest\nADD http://example.com/a.tgz /\n", &mut df_out);
