@@ -2,7 +2,8 @@
 name = "anvarea"
 version = "0.2.1"
 edition = "2021"
-description = "Enterprise bounded-memory 160,000-pattern multi-language static & security audit framework with Ed25519 metered server, anti-RE protection, compliance reports, SARIF, 14-tool MCP server, and modernized GUI"
+rust-version = "1.78"
+description = "Enterprise bounded-memory 160,000-pattern multi-language static & security audit framework for Linux and Windows with Ed25519 metered server, per-scan payments, anti-RE protection, compliance reports, SARIF, 35-tool MCP server, and modernized GUI"
 license = "MIT"
 keywords = ["static-analysis", "linter", "regex", "mcp", "security", "compliance", "enterprise"]
 categories = ["development-tools", "command-line-utilities"]
@@ -36,3 +37,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+debug = "none"
+overflow-checks = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"

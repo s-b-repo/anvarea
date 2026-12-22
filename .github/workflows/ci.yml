@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  native-matrix:
+    name: Test & Build (${{ matrix.os }} / ${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin_name: anvarea
+            artifact_name: anvarea-linux-x86_64-hardened
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin_name: anvarea.exe
+            artifact_name: anvarea-windows-msvc-x86_64-hardened
+
+    steps:
+      # Pin action tags to verified 40-char commit SHAs before production release.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: ${{ matrix.target }}
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run release test suite
+        run: cargo test --release --locked
+
+      - name: Build release-hardened binary
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        run: cargo build --profile release-hardened --target "$BUILD_TARGET" --locked
+        shell: bash
+
+      - name: Generate SHA-256 & integrity telemetry (Linux)
+        if: runner.os == 'Linux'
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          BIN_PATH="target/${BUILD_TARGET}/release-hardened/${BIN_NAME}"
+          sha256sum "$BIN_PATH" > "${BIN_PATH}.sha256"
+          "$BIN_PATH" integrity --json > "${BIN_PATH}.integrity.json"
+          cat "${BIN_PATH}.sha256"
+
+      - name: Generate SHA-256 & integrity telemetry (Windows)
+        if: runner.os == 'Windows'
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        shell: pwsh
+        run: |
+          $binPath = "target/$env:BUILD_TARGET/release-hardened/$env:BIN_NAME"
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $binPath).Hash.ToLowerInvariant()
+          "$hash  $env:BIN_NAME" | Set-Content -Encoding ascii "$binPath.sha256"
+          & $binPath integrity --json | Set-Content -Encoding utf8 "$binPath.integrity.json"
+          Get-Content "$binPath.sha256"
+
+      - name: Upload hardened release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          if-no-files-found: error
+          path: |
+            target/${{ matrix.target }}/release-hardened/${{ matrix.bin_name }}
+            target/${{ matrix.target }}/release-hardened/${{ matrix.bin_name }}.sha256
+            target/${{ matrix.target }}/release-hardened/${{ matrix.bin_name }}.integrity.json
+
+  windows-gnu-cross:
+    name: Cross-Compile (x86_64-pc-windows-gnu)
+    runs-on: ubuntu-latest
+    steps:
+      # Pin action tags to verified 40-char commit SHAs before production release.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust & MinGW-w64
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Install gcc-mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Build release-hardened Windows GNU binary
+        run: cargo build --profile release-hardened --target x86_64-pc-windows-gnu --locked
+
+      - name: Compute SHA-256 checksum
+        run: |
+          BIN_PATH="target/x86_64-pc-windows-gnu/release-hardened/anvarea.exe"
+          sha256sum "$BIN_PATH" > "${BIN_PATH}.sha256"
+          cat "${BIN_PATH}.sha256"
+
+      - name: Upload Windows GNU artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: anvarea-windows-gnu-x86_64-hardened
+          if-no-files-found: error
+          path: |
+            target/x86_64-pc-windows-gnu/release-hardened/anvarea.exe
+            target/x86_64-pc-windows-gnu/release-hardened/anvarea.exe.sha256
+
+  dependency-audit:
+    name: Advisory Audit (cargo-audit)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      # Pin action tags to verified 40-char commit SHAs before production release.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        run: cargo install --locked cargo-audit
+
+      - name: Audit Cargo.lock
+        run: cargo audit

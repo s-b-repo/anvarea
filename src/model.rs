@@ -421,9 +421,7 @@ pub struct Rule {
 
 impl Rule {
     pub fn needs_unicode(&self) -> bool {
-        !self.pattern.is_ascii()
-            || !self.index_key.is_ascii()
-            || self.pattern.contains("\\u{")
+        !self.pattern.is_ascii() || !self.index_key.is_ascii() || self.pattern.contains("\\u{")
     }
 }
 
@@ -459,12 +457,18 @@ pub struct CategoryStats {
     pub expanded_matches: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanMeta {
     pub target: String,
     pub total_rules: usize,
     pub scanned_files: usize,
     pub skipped_large_files: usize,
+    #[serde(default)]
+    pub skipped_binary_files: usize,
+    #[serde(default)]
+    pub skipped_non_utf8_files: usize,
+    #[serde(default)]
+    pub suppressed_inline_count: usize,
     pub candidate_rule_checks: usize,
     pub regex_executions: usize,
     pub elapsed_ms: u128,

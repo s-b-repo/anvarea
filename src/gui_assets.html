@@ -10,6 +10,8 @@
     --bg-elev: #121722;
     --bg-card: #161c2a;
     --bg-input: #0e131d;
+    --finding-bg: rgba(11, 14, 20, 0.55);
+    --code-fg: #cbd5e1;
     --border: rgba(148, 163, 184, 0.14);
     --border-hover: rgba(148, 163, 184, 0.3);
     --text: #e2e8f0;
@@ -31,6 +33,8 @@
     --bg-elev: #ffffff;
     --bg-card: #ffffff;
     --bg-input: #f1f5f9;
+    --finding-bg: #f8fafc;
+    --code-fg: #0f172a;
     --border: rgba(15, 23, 42, 0.12);
     --border-hover: rgba(15, 23, 42, 0.25);
     --text: #0f172a;
@@ -43,11 +47,11 @@
   .rule-link:hover { color: #818cf8; }
   .modal-backdrop { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72); display: none; place-items: center; z-index: 100; padding: 20px; }
   .modal-backdrop.open { display: grid; }
-  .modal { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; max-width: 680px; width: 100%; padding: 20px 22px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+  .modal { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; max-width: 760px; width: 100%; max-height: 85vh; overflow: auto; padding: 20px 22px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
   .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 12px; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); height: 100%; }
-  body { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
+  body { display: grid; grid-template-columns: 245px 1fr; min-height: 100vh; }
 
   aside {
     background: var(--bg-elev);
@@ -55,54 +59,33 @@
     padding: 20px 14px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
     position: sticky;
     top: 0;
     height: 100vh;
+    overflow-y: auto;
   }
-  .brand {
-    display: flex; align-items: center; gap: 10px;
-    padding: 6px 10px 18px;
-    border-bottom: 1px solid var(--border);
-    margin-bottom: 10px;
-  }
-  .logo {
-    width: 34px; height: 34px; border-radius: 10px;
-    background: linear-gradient(135deg, #6366f1, #22d3ee);
-    display: grid; place-items: center;
-    font-weight: 800; color: #0b0e14; font-size: 17px;
-  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 6px 10px 16px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+  .logo { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #6366f1, #22d3ee); display: grid; place-items: center; font-weight: 800; color: #0b0e14; font-size: 17px; }
   .brand h1 { font-size: 16px; margin: 0; letter-spacing: 0.02em; }
   .brand span { font-size: 11px; color: var(--text-muted); display: block; }
 
-  .nav-btn {
-    background: transparent; border: 1px solid transparent; color: var(--text-muted);
-    text-align: left; padding: 10px 12px; border-radius: 10px; cursor: pointer;
-    font-size: 13.5px; font-weight: 500; display: flex; align-items: center; gap: 10px;
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
-  }
-  .nav-btn:hover { background: rgba(255,255,255,0.04); color: var(--text); }
-  .nav-btn.active { background: var(--accent-soft); color: #c7d2fe; border-color: rgba(99, 102, 241, 0.35); }
+  .nav-btn { background: transparent; border: 1px solid transparent; color: var(--text-muted); text-align: left; padding: 9px 12px; border-radius: 10px; cursor: pointer; font-size: 13.5px; font-weight: 500; display: flex; align-items: center; gap: 10px; transition: background 0.15s, color 0.15s, border-color 0.15s; }
+  .nav-btn:hover { background: rgba(148,163,184,0.08); color: var(--text); }
+  .nav-btn.active { background: var(--accent-soft); color: var(--text); border-color: rgba(99, 102, 241, 0.35); }
 
-  .sidebar-footer {
-    margin-top: auto; padding: 12px; border-radius: var(--radius);
-    background: var(--bg-card); border: 1px solid var(--border);
-    font-size: 12px; color: var(--text-muted); line-height: 1.5;
-  }
+  .sidebar-footer { margin-top: auto; padding: 12px; border-radius: var(--radius); background: var(--bg-card); border: 1px solid var(--border); font-size: 12px; color: var(--text-muted); line-height: 1.5; }
   .sidebar-footer strong { color: var(--text); }
 
-  main { padding: 26px 32px; overflow-y: auto; max-width: 1400px; width: 100%; }
+  main { padding: 26px 32px; overflow-y: auto; max-width: 1420px; width: 100%; }
   .view { display: none; }
   .view.active { display: block; }
 
-  .page-head { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 20px; gap: 16px; flex-wrap: wrap; }
+  .page-head { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 18px; gap: 16px; flex-wrap: wrap; }
   .page-head h2 { margin: 0; font-size: 22px; font-weight: 700; }
   .page-head p { margin: 4px 0 0; color: var(--text-muted); font-size: 13.5px; }
 
-  .card {
-    background: var(--bg-card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 18px; margin-bottom: 18px;
-  }
+  .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; margin-bottom: 18px; }
   .controls { display: grid; grid-template-columns: 2fr repeat(4, 1fr) auto; gap: 10px; align-items: end; }
   @media (max-width: 1060px) {
     body { grid-template-columns: 1fr; }
@@ -111,92 +94,65 @@
   }
 
   label.field { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  input, select, textarea {
-    background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 9px 11px; font-size: 13.5px; font-family: inherit; outline: none;
-  }
+  input, select, textarea { background: var(--bg-input); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: 13.5px; font-family: inherit; outline: none; }
   input:focus, select:focus, textarea:focus { border-color: var(--accent); }
-  textarea { font-family: var(--font-mono); font-size: 13px; line-height: 1.5; resize: vertical; }
+  textarea { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; resize: vertical; }
 
-  .btn {
-    background: var(--accent); color: #fff; border: none; border-radius: 8px;
-    padding: 10px 16px; font-size: 13.5px; font-weight: 600; cursor: pointer;
-    transition: opacity 0.15s, transform 0.1s;
-  }
+  .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 10px 16px; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: opacity 0.15s; }
   .btn:hover { opacity: 0.92; }
   .btn:disabled { opacity: 0.5; cursor: wait; }
-  .btn-ghost {
-    background: transparent; color: var(--text); border: 1px solid var(--border);
-    padding: 7px 12px; font-size: 12.5px; border-radius: 8px; cursor: pointer;
-  }
-  .btn-ghost:hover { border-color: var(--border-hover); background: rgba(255,255,255,0.03); }
+  .btn-ghost { background: transparent; color: var(--text); border: 1px solid var(--border); padding: 7px 12px; font-size: 12.5px; border-radius: 8px; cursor: pointer; }
+  .btn-ghost:hover { border-color: var(--border-hover); background: rgba(148,163,184,0.08); }
+  .btn-danger { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); padding: 6px 10px; font-size: 12px; border-radius: 8px; cursor: pointer; }
+  body.light .btn-danger { color: #991b1b; }
 
   .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 18px; }
-  @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
-  .kpi {
-    background: var(--bg-card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 14px 16px;
-  }
+  .kpis-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
+  @media (max-width: 900px) { .kpis, .kpis-4 { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
   .kpi .k-label { font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .kpi .k-val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+  .kpi .k-val { font-size: 23px; font-weight: 700; margin-top: 4px; }
 
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 18px; }
   @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
 
-  .bar-row { display: grid; grid-template-columns: 160px 1fr 64px; gap: 10px; align-items: center; margin: 8px 0; font-size: 12.5px; }
+  .bar-row { display: grid; grid-template-columns: 170px 1fr 64px; gap: 10px; align-items: center; margin: 8px 0; font-size: 12.5px; }
   .bar-track { height: 8px; background: var(--bg-input); border-radius: 99px; overflow: hidden; }
   .bar-fill { height: 100%; border-radius: 99px; background: var(--accent); transition: width 0.3s; }
 
-  .badge {
-    display: inline-block; padding: 2px 8px; border-radius: 99px;
-    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
-  }
-  .sev-critical { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); }
-  .sev-high     { background: rgba(249,115,22,0.18); color: #fdba74; border: 1px solid rgba(249,115,22,0.35); }
-  .sev-medium   { background: rgba(234,179,8,0.16); color: #fde047; border: 1px solid rgba(234,179,8,0.35); }
-  .sev-low      { background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); }
-  .sev-info     { background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); }
-  .tag { background: rgba(255,255,255,0.06); color: var(--text-muted); padding: 2px 7px; border-radius: 6px; font-size: 11px; font-family: var(--font-mono); }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+  .sev-critical, .badge-fail { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); }
+  .sev-high { background: rgba(249,115,22,0.18); color: #fdba74; border: 1px solid rgba(249,115,22,0.35); }
+  .sev-medium, .badge-warn { background: rgba(234,179,8,0.16); color: #fde047; border: 1px solid rgba(234,179,8,0.35); }
+  .sev-low { background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); }
+  .sev-info, .badge-muted { background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); }
+  .badge-ok { background: rgba(34,197,94,0.16); color: #86efac; border: 1px solid rgba(34,197,94,0.35); }
+  body.light .sev-critical, body.light .badge-fail { color: #991b1b; }
+  body.light .sev-high { color: #9a3412; }
+  body.light .sev-medium, body.light .badge-warn { color: #854d0e; }
+  body.light .sev-low { color: #075985; }
+  body.light .sev-info, body.light .badge-muted { color: #334155; }
+  body.light .badge-ok { color: #166534; }
+  .tag { background: rgba(148,163,184,0.14); color: var(--text-muted); padding: 2px 7px; border-radius: 6px; font-size: 11px; font-family: var(--font-mono); }
 
-  .finding {
-    border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
-    margin-bottom: 10px; background: rgba(11, 14, 20, 0.55);
-  }
+  .finding { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; background: var(--finding-bg); }
   .finding-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .finding-msg { margin: 6px 0 8px; font-size: 13.5px; color: var(--text); }
-  .sample {
-    font-family: var(--font-mono); font-size: 12px; background: var(--bg-input);
-    border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px;
-    margin-top: 5px; overflow-x: auto; white-space: pre; color: #cbd5e1;
-  }
-  .sample .loc { color: #818cf8; margin-right: 10px; }
-  .code-block {
-    font-family: var(--font-mono); font-size: 12.5px; background: var(--bg-input);
-    border: 1px solid var(--border); border-radius: 10px; padding: 14px;
-    overflow-x: auto; white-space: pre; color: #cbd5e1; line-height: 1.5;
-  }
+  .sample { font-family: var(--font-mono); font-size: 12px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; margin-top: 5px; overflow-x: auto; white-space: pre; color: var(--code-fg); }
+  .sample .loc { color: #6366f1; margin-right: 10px; }
+  .code-block { font-family: var(--font-mono); font-size: 12.5px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow-x: auto; white-space: pre; color: var(--code-fg); line-height: 1.5; }
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
   .muted { color: var(--text-muted); font-size: 13px; }
   .pill-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
-  .badge-ok { background: rgba(34,197,94,0.16); color: #86efac; border: 1px solid rgba(34,197,94,0.35); }
-  .badge-warn { background: rgba(234,179,8,0.16); color: #fde047; border: 1px solid rgba(234,179,8,0.35); }
-  .badge-fail { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); }
-  .badge-muted { background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); }
-  body.light .badge-ok { color: #166534; }
-  body.light .badge-warn { color: #854d0e; }
-  body.light .badge-fail { color: #991b1b; }
-  body.light .badge-muted { color: #334155; }
   .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .data-table th, .data-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
   .data-table th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 600; }
   .data-table tr:last-child td { border-bottom: none; }
   .table-wrap { overflow-x: auto; }
-  .kv-grid { display: grid; grid-template-columns: 200px 1fr; gap: 8px 14px; font-size: 13px; align-items: start; }
+  .kv-grid { display: grid; grid-template-columns: 205px 1fr; gap: 8px 14px; font-size: 13px; align-items: start; }
   @media (max-width: 720px) { .kv-grid { grid-template-columns: 1fr; } }
   .kv-key { color: var(--text-muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
   .kv-val { font-family: var(--font-mono); word-break: break-all; font-size: 12.5px; }
-  .kpis-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
-  @media (max-width: 900px) { .kpis-4 { grid-template-columns: repeat(2, 1fr); } }
   .ent-preview { max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
   .ent-section-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); padding: 10px 12px 4px; font-weight: 600; }
   .mono-sm { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
@@ -217,16 +173,17 @@
     <button class="nav-btn" data-view="rules">160k Rule Explorer</button>
     <button class="nav-btn" data-view="mcp">MCP Integration</button>
     <div class="ent-section-label">Enterprise</div>
-    <button class="nav-btn" data-view="enterprise">Enterprise &amp; Pricing</button>
-    <button class="nav-btn" data-view="integrity">Anti-Piracy &amp; Integrity</button>
-    <button class="nav-btn" data-view="compliance">Compliance, MCP &amp; Support</button>
+    <button class="nav-btn" data-view="enterprise">Billing &amp; Payments</button>
+    <button class="nav-btn" data-view="integrity">Anti-RE &amp; Integrity</button>
+    <button class="nav-btn" data-view="compliance">Compliance, Diff &amp; Verify</button>
+    <button class="nav-btn" data-view="admin">Enterprise Admin</button>
 
     <div class="sidebar-footer">
       <div><span class="status-dot" id="health-dot"></span><strong>Engine Ready</strong></div>
       <div><strong>Engine:</strong> Rust O(n) DFA</div>
-      <div><strong>Prefilter:</strong> Dual-Literal SIMD</div>
-      <div><strong>Categories:</strong> 8 x 20,000</div>
+      <div><strong>Categories:</strong> 8 x 20,000 (160k)</div>
       <div><strong>Languages:</strong> 44 Groups</div>
+      <div><strong>Compliance:</strong> 11 Frameworks</div>
       <button class="btn-ghost" id="btn-theme" style="width:100%;margin-top:8px">Toggle Light / Dark</button>
     </div>
   </aside>
@@ -237,7 +194,7 @@
       <div class="page-head">
         <div>
           <h2>Repository Scanner</h2>
-          <p>Run bounded-memory static audits for logic bugs, error swallowing, #[allow]/linter suppressions, security, performance, and text/i18n.</p>
+          <p>Bounded-memory static audits for security, logic bugs, error swallowing, suppressions, performance, quality, concurrency, and i18n.</p>
         </div>
         <div class="toolbar" style="margin:0">
           <button class="btn-ghost" id="btn-exp-json" disabled>Export JSON</button>
@@ -248,8 +205,8 @@
 
       <div class="card">
         <div class="controls">
-          <label class="field">Target Directory
-            <input id="scan-path" type="text" placeholder="/path/to/repo" />
+          <label class="field">Target Directory / File
+            <input id="scan-path" type="text" placeholder="Repository or file path" />
           </label>
           <label class="field">Category
             <select id="scan-cat">
@@ -281,12 +238,12 @@
             </select>
           </label>
           <label class="field">Language
-            <input id="scan-lang" type="text" placeholder="all (e.g. rust, ts)" />
+            <input id="scan-lang" type="text" placeholder="all (rust, ts...)" />
           </label>
           <button class="btn" id="btn-scan">Run Scan</button>
         </div>
         <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-          <input id="scan-exclude" type="text" placeholder="Exclude paths (comma-separated, e.g. fixtures,generated)" style="flex:1;min-width:220px" />
+          <input id="scan-exclude" type="text" placeholder="Exclude patterns (comma-separated, e.g. fixtures,generated)" style="flex:1;min-width:220px" />
           <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer">
             <input id="scan-nogit" type="checkbox" /> Walk filesystem directly (--no-git)
           </label>
@@ -302,31 +259,15 @@
           <div class="kpi"><div class="k-label">Elapsed Time</div><div class="k-val" id="kpi-time">0ms</div></div>
           <div class="kpi"><div class="k-label">Peak RSS</div><div class="k-val" id="kpi-rss">-</div></div>
         </div>
-
         <div class="grid-2">
-          <div class="card" style="margin:0">
-            <h3 style="margin:0 0 10px;font-size:14px">Severity Distribution</h3>
-            <div id="chart-sev"></div>
-          </div>
-          <div class="card" style="margin:0">
-            <h3 style="margin:0 0 10px;font-size:14px">Category Breakdown</h3>
-            <div id="chart-cat"></div>
-          </div>
+          <div class="card" style="margin:0"><h3 style="margin:0 0 10px;font-size:14px">Severity Distribution</h3><div id="chart-sev"></div></div>
+          <div class="card" style="margin:0"><h3 style="margin:0 0 10px;font-size:14px">Category Breakdown</h3><div id="chart-cat"></div></div>
         </div>
-
-        <div class="card">
-          <h3 style="margin:0 0 10px;font-size:14px">Top Scanned Languages &amp; Match Density</h3>
-          <div id="chart-lang"></div>
-        </div>
-
+        <div class="card"><h3 style="margin:0 0 10px;font-size:14px">Top Scanned Languages &amp; Match Density</h3><div id="chart-lang"></div></div>
         <div class="card">
           <div class="toolbar">
             <input id="filter-findings" type="text" placeholder="Filter findings by rule ID, file, language, or message..." style="flex:1;min-width:240px" />
-            <select id="filter-tier">
-              <option value="">All tiers</option>
-              <option value="core">Core only</option>
-              <option value="expanded">Expanded only</option>
-            </select>
+            <select id="filter-tier"><option value="">All tiers</option><option value="core">Core only</option><option value="expanded">Expanded only</option></select>
           </div>
           <div id="findings-list"></div>
         </div>
@@ -338,7 +279,7 @@
       <div class="page-head">
         <div>
           <h2>Security Audit (OWASP &amp; CWE)</h2>
-          <p>Full security posture assessment: secrets exposure, CI/CD workflow hardening, container/manifest checks, OWASP Top 10 &amp; CWE mapping, and security-suppression audit.</p>
+          <p>Secrets exposure, CI/CD, Docker, Terraform, K8s, manifests, OWASP Top 10 &amp; CWE mapping, and security-suppression oversight.</p>
         </div>
         <div class="toolbar" style="margin:0">
           <button class="btn-ghost" id="btn-sec-json" disabled>Export JSON</button>
@@ -348,8 +289,8 @@
       </div>
       <div class="card">
         <div class="toolbar">
-          <label class="field" style="flex:2;min-width:260px">Target Directory
-            <input id="sec-path" type="text" placeholder="/path/to/repo" />
+          <label class="field" style="flex:2;min-width:240px">Target Directory
+            <input id="sec-path" type="text" placeholder="Repository path" />
           </label>
           <label class="field">Min Severity
             <select id="sec-sev">
@@ -362,7 +303,13 @@
           </label>
           <button class="btn" id="btn-sec-run" style="align-self:end">Run Security Audit</button>
         </div>
-        <div id="sec-status" class="muted"></div>
+        <div class="toolbar" style="margin-bottom:0">
+          <input id="sec-exclude" type="text" placeholder="Exclude patterns (comma-separated)" style="flex:1;min-width:200px" />
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer">
+            <input id="sec-nogit" type="checkbox" /> Walk filesystem directly (--no-git)
+          </label>
+        </div>
+        <div id="sec-status" class="muted" style="margin-top:8px"></div>
       </div>
       <div id="sec-results" style="display:none">
         <div class="kpis">
@@ -373,77 +320,55 @@
           <div class="kpi"><div class="k-label">Sec Suppressions</div><div class="k-val" id="sec-sup-n">0</div></div>
         </div>
         <div class="grid-2">
-          <div class="card" style="margin:0">
-            <h3 style="margin:0 0 10px;font-size:14px">OWASP Top 10 (2021) Breakdown</h3>
-            <div id="sec-owasp"></div>
-          </div>
-          <div class="card" style="margin:0">
-            <h3 style="margin:0 0 10px;font-size:14px">Prioritized Remediation</h3>
-            <div id="sec-recs"></div>
-          </div>
+          <div class="card" style="margin:0"><h3 style="margin:0 0 10px;font-size:14px">OWASP Top 10 (2021) Breakdown</h3><div id="sec-owasp"></div></div>
+          <div class="card" style="margin:0"><h3 style="margin:0 0 10px;font-size:14px">Prioritized Remediation</h3><div id="sec-recs"></div></div>
         </div>
-        <div class="card">
-          <h3 style="margin:0 0 10px;font-size:14px">Repository Posture Findings (CI/CD, Docker, Secrets, Manifests)</h3>
-          <div id="sec-posture-list"></div>
-        </div>
-        <div class="card">
-          <h3 style="margin:0 0 10px;font-size:14px">CWE Breakdown</h3>
-          <div id="sec-cwe-list"></div>
-        </div>
+        <div class="card"><h3 style="margin:0 0 10px;font-size:14px">Repository Posture Findings</h3><div id="sec-posture-list"></div></div>
+        <div class="card"><h3 style="margin:0 0 10px;font-size:14px">CWE Breakdown</h3><div id="sec-cwe-list"></div></div>
       </div>
     </section>
 
     <!-- VIEW 3: LIVE PLAYGROUND -->
     <section id="view-playground" class="view">
-      <div class="page-head">
-        <div>
-          <h2>Live Code Playground</h2>
-          <p>Paste code from any of the 44 supported languages to test Anvarea rules instantaneously.</p>
-        </div>
-      </div>
+      <div class="page-head"><div><h2>Live Code Playground</h2><p>Test any of the 160,000 rules across 44 supported languages in real time.</p></div></div>
       <div class="card">
         <div class="pill-row">
-          <button class="btn-ghost" data-preset="rust">Rust Preset</button>
-          <button class="btn-ghost" data-preset="ts">TypeScript Preset</button>
-          <button class="btn-ghost" data-preset="python">Python Preset</button>
-          <button class="btn-ghost" data-preset="go">Go Preset</button>
-          <button class="btn-ghost" data-preset="shell">Shell Preset</button>
-          <button class="btn-ghost" data-preset="sql">SQL Preset</button>
+          <button class="btn-ghost" data-preset="rust">Rust</button>
+          <button class="btn-ghost" data-preset="ts">TypeScript</button>
+          <button class="btn-ghost" data-preset="python">Python</button>
+          <button class="btn-ghost" data-preset="go">Go</button>
+          <button class="btn-ghost" data-preset="shell">Shell</button>
+          <button class="btn-ghost" data-preset="sql">SQL</button>
         </div>
         <div class="toolbar">
-          <label class="field" style="flex:1">Virtual Filename
-            <input id="pg-file" type="text" value="src/example.rs" />
-          </label>
+          <label class="field" style="flex:1">Virtual Filename<input id="pg-file" type="text" value="src/example.rs" /></label>
           <label class="field">Tier
             <select id="pg-tier">
-              <option value="all">All (120k)</option>
-              <option value="core">Core (300)</option>
+              <option value="all">All (160k)</option>
+              <option value="core">Core (400)</option>
+              <option value="expanded">Expanded (159.6k)</option>
             </select>
           </label>
           <button class="btn" id="btn-pg-run" style="align-self:end">Analyze Snippet</button>
         </div>
-        <textarea id="pg-code" rows="10">#![allow(warnings)]
+        <textarea id="pg-code" rows="9">#![allow(warnings)]
 #[allow(clippy::all)]
 fn process_payment(path: &str) {
     let _ = std::fs::write(path, "paid");
     let raw = std::fs::read_to_string(path).unwrap();
     println!("{raw}");
 }</textarea>
+        <div id="pg-status" class="muted" style="margin-top:8px"></div>
       </div>
       <div id="pg-results"></div>
     </section>
 
-    <!-- VIEW 3: RULE EXPLORER -->
+    <!-- VIEW 4: RULE EXPLORER -->
     <section id="view-rules" class="view">
-      <div class="page-head">
-        <div>
-          <h2>160,000 Rule Explorer</h2>
-          <p>Search and inspect every built-in rule pattern, scope, language group, and severity.</p>
-        </div>
-      </div>
+      <div class="page-head"><div><h2>160,000 Rule Explorer</h2><p>Search and inspect every built-in rule pattern, scope, language group, and severity.</p></div></div>
       <div class="card">
         <div class="toolbar">
-          <input id="rule-q" type="text" placeholder="Search rule ID, regex, or description (e.g. allow, catch, unwrap, noqa)..." style="flex:2;min-width:240px" />
+          <input id="rule-q" type="text" placeholder="Search rule ID, regex, or description..." style="flex:2;min-width:240px" />
           <select id="rule-cat">
             <option value="">All categories</option>
             <option value="security-secrets">security-secrets</option>
@@ -456,11 +381,7 @@ fn process_payment(path: &str) {
             <option value="i18n-text-patterns">i18n-text-patterns</option>
           </select>
           <input id="rule-lang" type="text" placeholder="lang (rust, ts...)" style="width:140px" />
-          <select id="rule-tier">
-            <option value="core">Core (400)</option>
-            <option value="">All (160k)</option>
-            <option value="expanded">Expanded</option>
-          </select>
+          <select id="rule-tier"><option value="core">Core (400)</option><option value="">All (160k)</option><option value="expanded">Expanded</option></select>
           <button class="btn" id="btn-rule-search">Search</button>
         </div>
         <div id="rule-count" class="muted" style="margin-bottom:10px"></div>
@@ -468,56 +389,41 @@ fn process_payment(path: &str) {
       </div>
     </section>
 
-    <!-- VIEW 4: MCP INTEGRATION -->
+    <!-- VIEW 5: MCP INTEGRATION -->
     <section id="view-mcp" class="view">
-      <div class="page-head">
-        <div>
-          <h2>Model Context Protocol (MCP) Server</h2>
-          <p>Connect Anvarea directly to Claude Desktop, Cursor, Windsurf, Antigravity, or any MCP-compatible AI agent.</p>
-        </div>
-      </div>
+      <div class="page-head"><div><h2>Model Context Protocol (MCP) Server</h2><p>Read-only JSON-RPC 2.0 stdio server with hardened Content-Length framing, allowed-roots sandboxing, SSRF guards, and full secret redaction.</p></div></div>
       <div class="card">
-        <h3 style="margin:0 0 8px;font-size:15px">MCP Client Configuration (stdio)</h3>
-        <div class="code-block" id="mcp-snippet">{
+        <h3 style="margin:0 0 8px;font-size:15px">MCP Client Configuration (Linux / Windows)</h3>
+        <pre class="code-block" id="mcp-snippet">{
   "mcpServers": {
     "anvarea": {
       "command": "anvarea",
       "args": ["mcp"]
     }
   }
-}</div>
-        <div style="margin-top:10px">
+}</pre>
+        <div class="toolbar" style="margin-top:10px;margin-bottom:0">
           <button class="btn-ghost" id="btn-copy-mcp">Copy MCP Config JSON</button>
-          <span id="copy-msg" class="muted" style="margin-left:8px"></span>
+          <span id="copy-msg" class="muted"></span>
         </div>
       </div>
       <div class="card">
-        <h3 style="margin:0 0 10px;font-size:15px">Exposed MCP Tools &amp; Resources</h3>
-        <div class="finding">
-          <div class="finding-head"><span class="tag">tool</span><strong>scan_directory</strong></div>
-          <div class="finding-msg">Scan a local repository or directory with category, tier, severity, and language filters.</div>
-        </div>
-        <div class="finding">
-          <div class="finding-head"><span class="tag">tool</span><strong>scan_snippet</strong></div>
-          <div class="finding-msg">Audit an in-memory code snippet before writing or committing it.</div>
-        </div>
-        <div class="finding">
-          <div class="finding-head"><span class="tag">tool</span><strong>security_audit</strong></div>
-          <div class="finding-msg">Run a full OWASP Top 10 + CWE security audit with repository posture checks (CI/CD, Docker, manifests, secrets), 0-100 score, A-F grade, and remediation checklist.</div>
-        </div>
-        <div class="finding">
-          <div class="finding-head"><span class="tag">tool</span><strong>explain_rule</strong> / <strong>search_rules</strong> / <strong>get_stats</strong></div>
-          <div class="finding-msg">Inspect any of the 120,000 rules, search by keyword/language, or read `anvarea://stats` and `anvarea://categories` resources.</div>
-        </div>
+        <h3 style="margin:0 0 10px;font-size:15px">35 MCP Tools (6 Core &amp; 29 Enterprise), 6 Resources &amp; 7 Prompts</h3>
+        <div class="muted" style="margin-bottom:10px">Set <code>ANVAREA_MCP_ALLOW_ROOTS</code> to restrict filesystem roots and <code>ANVAREA_ENTERPRISE_CONFIG</code> to connect enterprise billing/report tools.</div>
+        <div class="table-wrap" id="mcp-tools-table"></div>
+        <h4 style="margin:14px 0 8px;font-size:13.5px">Resources (6)</h4>
+        <div class="table-wrap" id="mcp-resources-table"></div>
+        <h4 style="margin:14px 0 8px;font-size:13.5px">Prompts (7)</h4>
+        <div class="table-wrap" id="mcp-prompts-table"></div>
       </div>
     </section>
 
-    <!-- VIEW 6: ENTERPRISE & PRICING -->
+    <!-- VIEW 6: BILLING & PAYMENTS -->
     <section id="view-enterprise" class="view">
       <div class="page-head">
         <div>
-          <h2>Enterprise &amp; Pricing</h2>
-          <p>Integer micro-USD per-scan cost calculator (zero floating-point drift), 4-tier plan matrix, and live account balance, usage &amp; invoice viewer.</p>
+          <h2>Enterprise Billing &amp; Payments</h2>
+          <p>Integer micro-USD per-scan quoting, Stripe Checkout top-ups &amp; direct pay-per-scan checkout, auto-recharge, invoices, credit notes, refunds, and live metered scans.</p>
         </div>
         <div class="toolbar" style="margin:0">
           <span class="badge badge-muted" id="ent-conn-badge">Checking server...</span>
@@ -529,125 +435,137 @@ fn process_payment(path: &str) {
         <h3 style="margin:0 0 12px;font-size:15px">Interactive Per-Scan Cost Calculator</h3>
         <div class="controls">
           <label class="field">Plan Tier
-            <select id="q-plan">
-              <option value="pay_as_you_go">PayAsYouGo</option>
-              <option value="starter">Starter</option>
-              <option value="growth" selected>Growth</option>
-              <option value="enterprise">Enterprise</option>
-            </select>
+            <select id="q-plan"><option value="pay_as_you_go">PayAsYouGo</option><option value="starter">Starter</option><option value="growth" selected>Growth</option><option value="enterprise">Enterprise</option></select>
           </label>
           <label class="field">Operation
-            <select id="q-op">
-              <option value="snippet">Snippet</option>
-              <option value="standard_scan" selected>Standard Scan</option>
-              <option value="security_audit">Security Audit</option>
-              <option value="compliance_report">Compliance Report</option>
-              <option value="mcp_report">MCP Report</option>
-            </select>
+            <select id="q-op"><option value="snippet">Snippet</option><option value="standard_scan" selected>Standard Scan</option><option value="security_audit">Security Audit</option><option value="compliance_report">Compliance Report</option><option value="mcp_report">MCP Report</option></select>
           </label>
-          <label class="field">Files
-            <input id="q-files" type="number" min="0" max="1000000" value="250" />
-          </label>
-          <label class="field">LOC Estimate
-            <input id="q-loc" type="number" min="0" max="100000000" value="25000" />
-          </label>
-          <label class="field">Categories (1–8)
-            <input id="q-cats" type="number" min="1" max="8" value="8" />
-          </label>
+          <label class="field">Files<input id="q-files" type="number" min="0" max="1000000" value="250" /></label>
+          <label class="field">LOC Estimate<input id="q-loc" type="number" min="0" max="100000000" value="25000" /></label>
+          <label class="field">Categories (1–8)<input id="q-cats" type="number" min="1" max="8" value="8" /></label>
           <button class="btn" id="btn-q-calc">Calculate Quote</button>
         </div>
         <div id="q-status" class="muted" style="margin-top:10px"></div>
-        <div id="q-result" style="margin-top:14px"></div>
-      </div>
-
-      <div class="card">
-        <h3 style="margin:0 0 10px;font-size:15px">4-Tier Plan Comparison Matrix</h3>
-        <div class="table-wrap" id="ent-plans-table"></div>
-      </div>
-
-      <div class="card">
-        <h3 style="margin:0 0 10px;font-size:15px">Metered Operation Unit Rates</h3>
-        <div class="table-wrap" id="ent-ops-table"></div>
+        <div id="q-result" style="margin-top:12px"></div>
       </div>
 
       <div class="grid-2">
         <div class="card" style="margin:0">
-          <div class="toolbar" style="justify-content:space-between">
-            <h3 style="margin:0;font-size:15px">Credit Balance &amp; Usage Meter</h3>
-            <span class="badge badge-muted" id="ent-usage-badge">Offline</span>
+          <h3 style="margin:0 0 10px;font-size:15px">Wallet Top-Up Checkout</h3>
+          <div class="toolbar">
+            <label class="field" style="flex:1">Amount (USD)<input id="pay-topup-usd" type="text" value="25.00" /></label>
+            <label class="field">Currency
+              <select id="pay-currency"><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="CAD">CAD</option><option value="AUD">AUD</option><option value="JPY">JPY</option></select>
+            </label>
+            <button class="btn" id="btn-pay-topup" style="align-self:end">Create Checkout</button>
           </div>
-          <div id="ent-usage-body" class="muted">Configure --enterprise-config when launching `anvarea gui` to view live credits and usage.</div>
+          <div id="pay-topup-out" class="muted"></div>
         </div>
         <div class="card" style="margin:0">
-          <div class="toolbar" style="justify-content:space-between">
-            <h3 style="margin:0;font-size:15px">Itemized Invoice</h3>
-            <button class="btn-ghost" id="btn-ent-inv-dl" disabled>Download JSON</button>
+          <h3 style="margin:0 0 10px;font-size:15px">Direct Pay-per-Scan Checkout</h3>
+          <div class="toolbar">
+            <label class="field" style="flex:1">Operation
+              <select id="pay-scan-op"><option value="standard_scan">Standard Scan</option><option value="security_audit" selected>Security Audit</option><option value="compliance_report">Compliance Report</option><option value="mcp_report">MCP Report</option></select>
+            </label>
+            <label class="field" style="width:90px">Files<input id="pay-scan-files" type="number" value="200" min="1" /></label>
+            <label class="field" style="width:110px">LOC<input id="pay-scan-loc" type="number" value="20000" min="1" /></label>
+            <button class="btn" id="btn-pay-scan-co" style="align-self:end">Pay Per Scan</button>
           </div>
-          <div id="ent-invoice-body" class="muted">Connect an enterprise server to view current billing-period invoice items.</div>
+          <div id="pay-scan-out" class="muted"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:15px">Live Metered Scan (Authorize → Scan → Complete + Signed Receipt)</h3>
+        <div class="toolbar">
+          <label class="field" style="flex:2;min-width:220px">Target Path<input id="ms-path" type="text" placeholder="Repository path" /></label>
+          <label class="field">Operation
+            <select id="ms-op"><option value="standard_scan">Standard Scan</option><option value="security_audit">Security Audit</option><option value="compliance_report">Compliance Report</option></select>
+          </label>
+          <button class="btn" id="btn-ms-run" style="align-self:end">Run Metered Scan</button>
+        </div>
+        <div id="ms-status" class="muted"></div>
+        <pre class="code-block ent-preview" id="ms-out" style="display:none;margin-top:10px"></pre>
+      </div>
+
+      <div class="grid-2">
+        <div class="card" style="margin:0">
+          <div class="toolbar" style="justify-content:space-between"><h3 style="margin:0;font-size:15px">Credit Balance &amp; Usage Meter</h3><span class="badge badge-muted" id="ent-usage-badge">Offline</span></div>
+          <div id="ent-usage-body" class="muted">Configure --enterprise-config to view live credits, included scans, and seats.</div>
+        </div>
+        <div class="card" style="margin:0">
+          <div class="toolbar" style="justify-content:space-between"><h3 style="margin:0;font-size:15px">Current Invoice &amp; Refund</h3><button class="btn-ghost" id="btn-ent-inv-dl" disabled>Download JSON</button></div>
+          <div id="ent-invoice-body" class="muted">Connect an enterprise server to view current invoice line items.</div>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top:18px">
+        <div class="card" style="margin:0">
+          <h3 style="margin:0 0 10px;font-size:15px">Auto-Recharge Settings</h3>
+          <div class="toolbar">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px"><input id="ar-enabled" type="checkbox" /> Enabled</label>
+            <label class="field" style="flex:1">Threshold (µUSD)<input id="ar-thresh" type="number" value="5000000" min="0" /></label>
+            <label class="field" style="flex:1">Recharge (µUSD)<input id="ar-amt" type="number" value="25000000" min="0" /></label>
+            <label class="field" style="flex:1">Monthly Cap (µUSD)<input id="ar-cap" type="number" value="200000000" min="0" /></label>
+          </div>
+          <div class="toolbar" style="margin-bottom:0">
+            <button class="btn-ghost" id="btn-ar-save">Save Auto-Recharge</button>
+            <button class="btn-ghost" id="btn-ar-trigger">Trigger Recharge</button>
+            <span id="ar-status" class="muted"></span>
+          </div>
+        </div>
+        <div class="card" style="margin:0">
+          <h3 style="margin:0 0 10px;font-size:15px">Request Refund</h3>
+          <div class="toolbar">
+            <label class="field" style="flex:1">Payment ID<input id="ref-pid" type="text" placeholder="pay_..." /></label>
+            <label class="field" style="flex:1">Reason<input id="ref-reason" type="text" placeholder="Optional reason" /></label>
+            <button class="btn-ghost" id="btn-ref-send" style="align-self:end">Submit Refund</button>
+          </div>
+          <div id="ref-status" class="muted"></div>
         </div>
       </div>
 
       <div class="card" style="margin-top:18px">
-        <h3 style="margin:0 0 10px;font-size:15px">Archived Server Reports</h3>
-        <div id="ent-reports-body" class="muted">Connect an enterprise server to browse archived reports and signed receipts.</div>
+        <h3 style="margin:0 0 10px;font-size:15px">Payment History, Entitlements, Invoices &amp; Credit Notes</h3>
+        <div id="ent-payments-body" class="muted">Refresh account when connected to view payment history and credit notes.</div>
       </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:15px">Archived Server Reports &amp; Active Seats</h3>
+        <div id="ent-reports-body" class="muted">Connect an enterprise server to browse archived reports.</div>
+        <div id="ent-seats-body" style="margin-top:14px"></div>
+      </div>
+
+      <div class="card"><h3 style="margin:0 0 10px;font-size:15px">4-Tier Plan Comparison Matrix</h3><div class="table-wrap" id="ent-plans-table"></div></div>
+      <div class="card"><h3 style="margin:0 0 10px;font-size:15px">Metered Operation Unit Rates</h3><div class="table-wrap" id="ent-ops-table"></div></div>
     </section>
 
-    <!-- VIEW 7: ANTI-PIRACY & INTEGRITY -->
+    <!-- VIEW 7: ANTI-RE & INTEGRITY -->
     <section id="view-integrity" class="view">
       <div class="page-head">
-        <div>
-          <h2>Anti-Piracy &amp; Integrity</h2>
-          <p>Live local Anti-RE telemetry, binary SHA-256 measurement, license/seat posture, and server-side enforcement overview.</p>
-        </div>
-        <div class="toolbar" style="margin:0">
-          <span class="badge badge-muted" id="int-overall-badge">Inspecting...</span>
-          <button class="btn-ghost" id="btn-int-refresh">Re-run Telemetry</button>
-        </div>
+        <div><h2>Anti-RE &amp; Binary Integrity</h2><p>Cross-platform Linux &amp; Windows runtime signals, binary SHA-256, rule Merkle root, and license connection state.</p></div>
+        <div class="toolbar" style="margin:0"><span class="badge badge-muted" id="int-overall-badge">Inspecting...</span><button class="btn-ghost" id="btn-int-refresh">Re-run Telemetry</button></div>
       </div>
-
       <div class="kpis-4">
         <div class="kpi"><div class="k-label">Integrity Status</div><div class="k-val" id="int-kpi-ok">-</div></div>
-        <div class="kpi"><div class="k-label">TracerPid</div><div class="k-val" id="int-kpi-tracer">-</div></div>
-        <div class="kpi"><div class="k-label">Hook EnvVars</div><div class="k-val" id="int-kpi-preload">-</div></div>
-        <div class="kpi"><div class="k-label">Timing Anomaly</div><div class="k-val" id="int-kpi-timing">-</div></div>
+        <div class="kpi"><div class="k-label">Debugger Signal</div><div class="k-val" id="int-kpi-tracer">-</div></div>
+        <div class="kpi"><div class="k-label">Hook / Module Signal</div><div class="k-val" id="int-kpi-preload">-</div></div>
+        <div class="kpi"><div class="k-label">Timing / Clock Drift</div><div class="k-val" id="int-kpi-timing">-</div></div>
       </div>
-
       <div class="grid-2">
-        <div class="card" style="margin:0">
-          <h3 style="margin:0 0 12px;font-size:15px">Local Anti-RE Telemetry</h3>
-          <div id="int-telemetry-kv" class="kv-grid"></div>
-          <div id="int-findings" style="margin-top:12px"></div>
-        </div>
-        <div class="card" style="margin:0">
-          <h3 style="margin:0 0 12px;font-size:15px">License &amp; Server Connection</h3>
-          <div id="int-license-kv" class="kv-grid"></div>
-          <div id="int-server-health" style="margin-top:12px"></div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-top:18px">
-        <h3 style="margin:0 0 10px;font-size:15px">Server Anti-Piracy Enforcement Overview</h3>
-        <div id="int-overview-list"></div>
-        <div class="muted" style="margin-top:10px">Note: Software-side anti-RE raises tampering cost and provides forensic signals; authoritative entitlement, revocation, nonce replay protection, and Ed25519 permit/receipt signing are strictly enforced server-side.</div>
+        <div class="card" style="margin:0"><h3 style="margin:0 0 12px;font-size:15px">Local Cross-Platform Telemetry</h3><div id="int-telemetry-kv" class="kv-grid"></div><div id="int-findings" style="margin-top:12px"></div></div>
+        <div class="card" style="margin:0"><h3 style="margin:0 0 12px;font-size:15px">License &amp; Server Connection</h3><div id="int-license-kv" class="kv-grid"></div><div id="int-server-health" style="margin-top:12px"></div></div>
       </div>
     </section>
 
-    <!-- VIEW 8: COMPLIANCE, MCP & SUPPORT -->
+    <!-- VIEW 8: COMPLIANCE, DIFF & VERIFY -->
     <section id="view-compliance" class="view">
-      <div class="page-head">
-        <div>
-          <h2>Compliance, MCP &amp; Support</h2>
-          <p>Generate compliance-mapped reports, verify SHA-256 seals &amp; forensic watermarks, inspect all 14 MCP tools &amp; 6 resources, and export sanitized support bundles.</p>
-        </div>
-      </div>
+      <div class="page-head"><div><h2>Compliance Reports, Scan Diff &amp; Integrity Verifier</h2><p>11 compliance frameworks with PDF-print HTML, SARIF 2.1.0, Ed25519 signature/receipt verification, report diffing, and redacted support bundles.</p></div></div>
 
       <div class="card">
-        <h3 style="margin:0 0 12px;font-size:15px">Compliance Report Generator</h3>
+        <h3 style="margin:0 0 12px;font-size:15px">Compliance Report Generator (11 Frameworks)</h3>
         <div class="controls">
-          <label class="field">Target Directory
-            <input id="comp-path" type="text" placeholder="/path/to/repo" />
-          </label>
+          <label class="field">Target Directory<input id="comp-path" type="text" placeholder="Repository path" /></label>
           <label class="field">Framework
             <select id="comp-fw">
               <option value="soc2">SOC 2 Type II</option>
@@ -655,39 +573,36 @@ fn process_payment(path: &str) {
               <option value="pci-dss">PCI-DSS v4.0</option>
               <option value="hipaa">HIPAA Security Rule</option>
               <option value="nist">NIST SSDF / 800-53</option>
+              <option value="gdpr">EU GDPR</option>
+              <option value="dora">EU DORA</option>
+              <option value="eu-cra">EU Cyber Resilience Act</option>
+              <option value="fedramp">FedRAMP Rev. 5</option>
+              <option value="owasp-asvs">OWASP ASVS v4.0/5.0</option>
               <option value="executive">Executive Scorecard</option>
             </select>
           </label>
           <label class="field">Format
             <select id="comp-fmt">
               <option value="markdown">Markdown (.md)</option>
-              <option value="html">HTML (.html)</option>
+              <option value="html">HTML / PDF Print (.html)</option>
               <option value="json">JSON (.json)</option>
               <option value="sarif">SARIF 2.1.0 (.sarif)</option>
               <option value="csv">CSV (.csv)</option>
             </select>
           </label>
           <label class="field">Min Severity
-            <select id="comp-sev">
-              <option value="info">Info+</option>
-              <option value="low">Low+</option>
-              <option value="medium">Medium+</option>
-              <option value="high">High+</option>
-              <option value="critical">Critical only</option>
-            </select>
+            <select id="comp-sev"><option value="info">Info+</option><option value="low">Low+</option><option value="medium">Medium+</option><option value="high">High+</option><option value="critical">Critical only</option></select>
           </label>
-          <label class="field">Organization
-            <input id="comp-org" type="text" placeholder="Optional org name" />
-          </label>
+          <label class="field">Organization<input id="comp-org" type="text" placeholder="Optional org name" /></label>
           <button class="btn" id="btn-comp-gen">Generate Report</button>
         </div>
         <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-          <input id="comp-wm" type="text" placeholder="Optional watermark ID (e.g. wm-acme-01)" style="flex:1;min-width:190px" />
-          <input id="comp-rcpt" type="text" placeholder="Optional receipt ID" style="flex:1;min-width:170px" />
-          <input id="comp-max" type="number" min="1" max="500" value="50" style="width:110px" title="Max findings" />
-          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);cursor:pointer">
-            <input id="comp-rem" type="checkbox" checked /> Include remediation
-          </label>
+          <input id="comp-wm" type="text" placeholder="Watermark ID" style="flex:1;min-width:150px" />
+          <input id="comp-rcpt" type="text" placeholder="Receipt ID" style="flex:1;min-width:150px" />
+          <input id="comp-exclude" type="text" placeholder="Exclude patterns (comma-sep)" style="flex:1;min-width:170px" />
+          <input id="comp-max" type="number" min="1" max="1000" value="50" style="width:95px" title="Max findings" />
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted)"><input id="comp-nogit" type="checkbox" /> --no-git</label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted)"><input id="comp-rem" type="checkbox" checked /> Remediation</label>
         </div>
         <div id="comp-status" class="muted" style="margin-top:10px"></div>
         <div id="comp-results" style="display:none;margin-top:14px">
@@ -703,60 +618,41 @@ fn process_payment(path: &str) {
       </div>
 
       <div class="card">
-        <h3 style="margin:0 0 12px;font-size:15px">Forensic Watermark &amp; SHA-256 Seal Verifier</h3>
-        <div class="grid-2" style="margin-bottom:10px">
-          <label class="field">Expected SHA-256 Seal (optional)
-            <input id="ver-sha" type="text" placeholder="64-hex SHA-256 digest" />
-          </label>
-          <label class="field">Expected Watermark ID (optional)
-            <input id="ver-wm" type="text" placeholder="e.g. wm-..." />
-          </label>
-        </div>
-        <label class="field" style="margin-bottom:10px">Report Content
-          <textarea id="ver-content" rows="5" placeholder="Paste generated Markdown, HTML, JSON, SARIF, or CSV report content here..."></textarea>
-        </label>
+        <h3 style="margin:0 0 12px;font-size:15px">Scan Diff (Baseline vs Current)</h3>
         <div class="toolbar">
-          <button class="btn" id="btn-ver-run">Verify Integrity</button>
-          <span id="ver-status" class="muted"></span>
+          <label class="field" style="flex:1;min-width:200px">Baseline Path<input id="diff-base" type="text" placeholder="Baseline path" /></label>
+          <label class="field" style="flex:1;min-width:200px">Current Path<input id="diff-curr" type="text" placeholder="Current path" /></label>
+          <label class="field">Format<select id="diff-fmt"><option value="markdown">Markdown</option><option value="json">JSON</option><option value="html">HTML</option></select></label>
+          <button class="btn" id="btn-diff-run" style="align-self:end">Run Diff</button>
         </div>
+        <div id="diff-status" class="muted"></div>
+        <pre class="code-block ent-preview" id="diff-preview" style="display:none;margin-top:10px"></pre>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:15px">SHA-256 Seal, Watermark &amp; Ed25519 Signature / Receipt Verifier</h3>
+        <div class="grid-2" style="margin-bottom:10px">
+          <label class="field">Expected SHA-256 Seal<input id="ver-sha" type="text" placeholder="64-hex SHA-256 digest" /></label>
+          <label class="field">Expected Watermark ID<input id="ver-wm" type="text" placeholder="anv-wm-..." /></label>
+          <label class="field">Report ID (for Ed25519 report signature)<input id="ver-rid" type="text" placeholder="rep-..." /></label>
+          <label class="field">Ed25519 Public Key (64 hex)<input id="ver-pk" type="text" placeholder="Pinned signer public key hex" /></label>
+        </div>
+        <label class="field" style="margin-bottom:10px">Ed25519 Report Signature Hex (optional)<input id="ver-sig" type="text" placeholder="128-hex signature" /></label>
+        <label class="field" style="margin-bottom:10px">SignedScanReceipt JSON (optional)<textarea id="ver-rcpt" rows="3" placeholder='{"receipt_id":"...","server_sig_hex":"..."}'></textarea></label>
+        <label class="field" style="margin-bottom:10px">Report Content<textarea id="ver-content" rows="4" placeholder="Paste generated report content..."></textarea></label>
+        <div class="toolbar"><button class="btn" id="btn-ver-run">Verify Integrity</button><span id="ver-status" class="muted"></span></div>
         <div id="ver-result"></div>
       </div>
 
       <div class="card">
-        <h3 style="margin:0 0 8px;font-size:15px">MCP Server Guide — 14 Tools, 6 Resources &amp; 7 Prompts</h3>
-        <p class="muted" style="margin:0 0 10px">Supports both newline-delimited and Content-Length JSON-RPC 2.0 stdio framing (strictly read-only on source files).</p>
-        <pre class="code-block" id="mcp-ent-snippet">{
-  "mcpServers": {
-    "anvarea": {
-      "command": "anvarea",
-      "args": ["mcp"]
-    }
-  }
-}</pre>
-        <div class="toolbar" style="margin-top:10px">
-          <button class="btn-ghost" id="btn-copy-mcp-ent">Copy Config JSON</button>
-          <span id="copy-msg-ent" class="muted"></span>
-        </div>
-        <h4 style="margin:14px 0 8px;font-size:13.5px">Tools (14)</h4>
-        <div class="table-wrap" id="mcp-tools-table"></div>
-        <h4 style="margin:16px 0 8px;font-size:13.5px">Resources (6)</h4>
-        <div class="table-wrap" id="mcp-resources-table"></div>
-        <h4 style="margin:16px 0 8px;font-size:13.5px">Prompts (7)</h4>
-        <div class="table-wrap" id="mcp-prompts-table"></div>
-      </div>
-
-      <div class="card">
         <div class="toolbar" style="justify-content:space-between">
-          <div>
-            <h3 style="margin:0;font-size:15px">One-Click Sanitized Support Bundle</h3>
-            <div class="muted">API keys, secrets, and tokens are automatically redacted before export.</div>
-          </div>
-          <span class="badge badge-ok">Secret Redaction Active</span>
+          <div><h3 style="margin:0;font-size:15px">Sanitized Support Bundle</h3><div class="muted">Redacts API keys, admin keys, PEM blocks, hyphenated keys, tokens, and URL credentials.</div></div>
+          <span class="badge badge-ok">Hardened Redaction</span>
         </div>
-        <label class="field" style="margin-bottom:10px">Optional Diagnostic Notes
-          <textarea id="sb-notes" rows="2" placeholder="Describe the issue, CI runner environment, or relevant receipt ID (never paste secrets)..."></textarea>
-        </label>
+        <label class="field" style="margin-bottom:10px">Optional Diagnostic Notes<textarea id="sb-notes" rows="2" placeholder="Describe the issue (never paste secrets)..."></textarea></label>
         <div class="toolbar">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px"><input id="sb-redact-paths" type="checkbox" /> Redact paths</label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px"><input id="sb-val-all" type="checkbox" /> Validate all 160k rules</label>
           <button class="btn" id="btn-sb-gen">Generate Support Bundle</button>
           <button class="btn-ghost" id="btn-sb-dl-md" disabled>Download Markdown</button>
           <button class="btn-ghost" id="btn-sb-dl-json" disabled>Download JSON</button>
@@ -766,386 +662,83 @@ fn process_payment(path: &str) {
         <pre class="code-block ent-preview" id="sb-preview" style="display:none"></pre>
       </div>
     </section>
+
+    <!-- VIEW 9: ENTERPRISE ADMIN -->
+    <section id="view-admin" class="view">
+      <div class="page-head">
+        <div><h2>Enterprise Admin &amp; Governance</h2><p>JWKS, Ed25519 key rotation, API keys, binary allowlist, tenants, security alerts, hash-chained ledger, and online backups.</p></div>
+      </div>
+      <div class="card">
+        <div class="toolbar">
+          <label class="field" style="flex:2;min-width:240px">Admin Key (in-memory only, never stored in browser storage)<input id="adm-key" type="password" autocomplete="off" placeholder="X-Admin-Key" /></label>
+          <button class="btn-ghost" id="btn-adm-jwks" style="align-self:end">Fetch JWKS</button>
+          <button class="btn-ghost" id="btn-adm-rotate" style="align-self:end">Rotate Signing Key</button>
+          <button class="btn-ghost" id="btn-adm-backup" style="align-self:end">Create Backup</button>
+          <button class="btn" id="btn-adm-refresh" style="align-self:end">Load Admin Views</button>
+        </div>
+        <div id="adm-status" class="muted"></div>
+        <pre class="code-block ent-preview" id="adm-out" style="display:none;margin-top:10px"></pre>
+      </div>
+
+      <div class="grid-2">
+        <div class="card" style="margin:0">
+          <h3 style="margin:0 0 10px;font-size:15px">Tenant API Keys</h3>
+          <div class="toolbar">
+            <input id="ak-label" type="text" placeholder="Key label" style="flex:1" />
+            <select id="ak-role"><option value="scanner">scanner</option><option value="auditor">auditor</option><option value="billing">billing</option><option value="admin">admin</option></select>
+            <button class="btn-ghost" id="btn-ak-create">Create Key</button>
+            <button class="btn-ghost" id="btn-ak-list">List Keys</button>
+          </div>
+          <div id="ak-body" class="muted">Use configured tenant API key to manage scoped keys.</div>
+        </div>
+        <div class="card" style="margin:0">
+          <h3 style="margin:0 0 10px;font-size:15px">Binary SHA-256 Allowlist</h3>
+          <div class="toolbar">
+            <input id="al-sha" type="text" placeholder="64-hex binary SHA-256" style="flex:2" />
+            <input id="al-lbl" type="text" placeholder="Label" style="flex:1" />
+            <button class="btn-ghost" id="btn-al-add">Add</button>
+          </div>
+          <div id="al-body" class="muted">Enter admin key and click Load Admin Views.</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:18px"><h3 style="margin:0 0 10px;font-size:15px">Tenants</h3><div id="adm-tenants-body" class="muted">Enter admin key and click Load Admin Views.</div></div>
+      <div class="grid-2">
+        <div class="card" style="margin:0"><h3 style="margin:0 0 10px;font-size:15px">Security Alerts</h3><div id="adm-alerts-body" class="muted">No alerts loaded.</div></div>
+        <div class="card" style="margin:0"><h3 style="margin:0 0 10px;font-size:15px">Hash-Chained Billing Ledger</h3><div id="adm-ledger-body" class="muted">No ledger loaded.</div></div>
+      </div>
+    </section>
   </main>
 
   <div class="modal-backdrop" id="rule-modal">
     <div class="modal">
-      <div class="modal-head">
-        <strong id="rm-title" style="font-size:16px">Rule Inspector</strong>
-        <button class="btn-ghost" id="rm-close">Close</button>
-      </div>
+      <div class="modal-head"><strong id="rm-title" style="font-size:16px">Inspector</strong><button class="btn-ghost" id="rm-close">Close</button></div>
       <div id="rm-body"></div>
     </div>
   </div>
 
-<script>
-const $ = (id) => document.getElementById(id);
-let lastReport = null;
-let lastSecReport = null;
+<script nonce="{{CSP_NONCE}}">
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  let lastReport = null;
+  let lastSecReport = null;
+  let lastInvoice = null;
+  let lastCompReport = null;
+  let lastSupportBundle = null;
+  let pricingLoaded = false;
+  let sbShowJson = false;
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-
-// Navigation
-document.querySelectorAll('.nav-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-    btn.classList.add('active');
-    $('view-' + btn.dataset.view).classList.add('active');
-    if (btn.dataset.view === 'rules' && !$('rule-list').innerHTML) searchRules();
-  });
-});
-
-// Theme toggle
-if (localStorage.getItem('anvarea-theme') === 'light') document.body.classList.add('light');
-$('btn-theme').addEventListener('click', () => {
-  document.body.classList.toggle('light');
-  localStorage.setItem('anvarea-theme', document.body.classList.contains('light') ? 'light' : 'dark');
-});
-
-// Rule Inspector Modal
-async function openRuleModal(id) {
-  $('rm-title').textContent = id;
-  $('rm-body').innerHTML = '<div class="muted">Loading rule details...</div>';
-  $('rule-modal').classList.add('open');
-  try {
-    const res = await fetch('/api/rule/' + encodeURIComponent(id));
-    const r = await res.json();
-    if (!res.ok) throw new Error(r.error || 'Not found');
-    $('rm-body').innerHTML = `
-      <div class="finding-head" style="margin-bottom:10px">
-        <span class="badge sev-${esc(r.severity)}">${esc(r.severity)}</span>
-        <span class="tag">${esc(r.category)}</span>
-        <span class="tag">${esc(r.lang_group)}</span>
-        <span class="tag">${esc(r.tier)}</span>
-        <span class="tag">${esc(r.scope)}</span>
-      </div>
-      <div class="finding-msg">${esc(r.message)}</div>
-      <div class="muted" style="margin:8px 0 4px">Linear-Time Regex Pattern</div>
-      <div class="code-block">/${esc(r.pattern)}/${r.case_insensitive ? 'i' : ''}</div>
-      <div class="muted" style="margin:10px 0 4px">Prefilter Keys</div>
-      <div class="sample">index (${esc(r.index_kind)}): ${esc(r.index_key)} | must_contain: ${esc(r.must_contain || '(none)')}</div>
-    `;
-  } catch (err) {
-    $('rm-body').innerHTML = '<div class="muted">Could not load rule: ' + esc(err.message) + '</div>';
-  }
-}
-$('rm-close').addEventListener('click', () => $('rule-modal').classList.remove('open'));
-$('rule-modal').addEventListener('click', e => { if (e.target === $('rule-modal')) $('rule-modal').classList.remove('open'); });
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') $('rule-modal').classList.remove('open');
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-    if ($('view-playground').classList.contains('active')) runPlayground();
-    else if ($('view-scanner').classList.contains('active')) $('btn-scan').click();
-    else if ($('view-security').classList.contains('active')) $('btn-sec-run').click();
-  }
-});
-
-// Load initial stats
-fetch('/api/stats').then(r => r.json()).then(d => {
-  $('meta-badge').textContent = `v${d.version} · ${d.total_rules.toLocaleString()} rules`;
-  if (!$('scan-path').value && d.default_path) $('scan-path').value = d.default_path;
-  if (!$('sec-path').value && d.default_path) $('sec-path').value = d.default_path;
-}).catch(() => { $('health-dot').style.background = 'var(--crit)'; });
-
-// Repository Scan
-$('btn-scan').addEventListener('click', async () => {
-  const btn = $('btn-scan');
-  btn.disabled = true;
-  $('scan-status').textContent = 'Scanning repository with bounded-memory Rust engine...';
-  try {
-    const excludeList = $('scan-exclude').value.split(',').map(s => s.trim()).filter(Boolean);
-    const res = await fetch('/api/scan', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        path: $('scan-path').value.trim(),
-        category: $('scan-cat').value || null,
-        tier: $('scan-tier').value || 'all',
-        min_severity: $('scan-sev').value || 'info',
-        lang: $('scan-lang').value.trim() || null,
-        exclude: excludeList.length ? excludeList : null,
-        no_git: $('scan-nogit').checked,
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Scan failed');
-    lastReport = data;
-    renderReport(data);
-    $('scan-status').textContent = `Completed in ${data.meta.elapsed_ms}ms (${data.meta.scanned_files} files scanned).`;
-    $('btn-exp-json').disabled = false;
-    $('btn-exp-sarif').disabled = false;
-    $('btn-exp-md').disabled = false;
-  } catch (err) {
-    $('scan-status').textContent = 'Error: ' + err.message;
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-function renderReport(r) {
-  $('scan-results').style.display = 'block';
-  $('kpi-files').textContent = r.meta.scanned_files.toLocaleString();
-  $('kpi-matches').textContent = r.total_matches.toLocaleString();
-  $('kpi-rules').textContent = r.triggered_rules_count.toLocaleString();
-  $('kpi-time').textContent = r.meta.elapsed_ms + 'ms';
-  $('kpi-rss').textContent = r.meta.peak_rss_mb != null ? r.meta.peak_rss_mb + ' MB' : 'n/a';
-
-  const maxSev = Math.max(1, ...Object.values(r.severity_counts));
-  const sevColors = { critical: 'var(--crit)', high: 'var(--high)', medium: 'var(--med)', low: 'var(--low)', info: 'var(--info)' };
-  $('chart-sev').innerHTML = ['critical','high','medium','low','info'].map(s => {
-    const v = r.severity_counts[s] || 0;
-    const pct = Math.round((v / maxSev) * 100);
-    return `<div class="bar-row"><span class="badge sev-${s}">${s}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${sevColors[s]}"></div></div><strong style="text-align:right">${v.toLocaleString()}</strong></div>`;
-  }).join('');
-
-  const catEntries = Object.entries(r.category_stats);
-  const maxCat = Math.max(1, ...catEntries.map(([,st]) => st.total_matches));
-  $('chart-cat').innerHTML = catEntries.map(([k, st]) => {
-    const pct = Math.round((st.total_matches / maxCat) * 100);
-    return `<div class="bar-row"><span class="tag">${esc(k)}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div><strong style="text-align:right">${st.total_matches.toLocaleString()}</strong></div>`;
-  }).join('');
-
-  const langEntries = Object.entries(r.lang_file_counts || {}).sort((a, b) => b[1] - a[1]).slice(0, 10);
-  const maxLang = Math.max(1, ...langEntries.map(([, c]) => c));
-  $('chart-lang').innerHTML = langEntries.map(([lg, files]) => {
-    const hits = (r.lang_match_counts && r.lang_match_counts[lg]) || 0;
-    const pct = Math.round((files / maxLang) * 100);
-    return `<div class="bar-row"><span class="tag">${esc(lg)} (${files}f)</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:#22d3ee"></div></div><strong style="text-align:right">${hits.toLocaleString()}</strong></div>`;
-  }).join('') || '<div class="muted">No files scanned.</div>';
-
-  renderFindingsList();
-}
-
-function renderFindingsList() {
-  if (!lastReport) return;
-  const q = $('filter-findings').value.toLowerCase();
-  const tier = $('filter-tier').value;
-  const filtered = lastReport.triggered_rules.filter(r => {
-    if (tier && r.tier !== tier) return false;
-    if (!q) return true;
-    return r.id.toLowerCase().includes(q)
-      || r.message.toLowerCase().includes(q)
-      || r.lang_group.toLowerCase().includes(q)
-      || r.samples.some(s => s.file.toLowerCase().includes(q));
-  });
-  $('findings-list').innerHTML = filtered.slice(0, 100).map(renderFindingCard).join('')
-    || '<div class="muted">No findings match your current filter.</div>';
-}
-
-function renderFindingCard(r) {
-  const samples = (r.samples || []).map(s =>
-    `<div class="sample"><span class="loc">${esc(s.file)}:${s.line}</span>${esc(s.snippet)}</div>`
-  ).join('');
-  return `<div class="finding">
-    <div class="finding-head">
-      <span class="badge sev-${esc(r.severity)}">${esc(r.severity)}</span>
-      <button class="rule-link" onclick="openRuleModal('${esc(r.id)}')">${esc(r.id)}</button>
-      <span class="tag">${esc(r.category)}</span>
-      <span class="tag">${esc(r.lang_group)}</span>
-      <span class="tag">${esc(r.tier)}</span>
-      <span class="muted" style="margin-left:auto">${r.count} hit${r.count === 1 ? '' : 's'}</span>
-    </div>
-    <div class="finding-msg">${esc(r.message)}</div>
-    ${samples}
-  </div>`;
-}
-
-$('filter-findings').addEventListener('input', renderFindingsList);
-$('filter-tier').addEventListener('change', renderFindingsList);
-
-function downloadBlob(content, filename, mime) {
-  const blob = new Blob([content], { type: mime });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
-$('btn-exp-json').addEventListener('click', () => {
-  if (lastReport) downloadBlob(JSON.stringify(lastReport, null, 2), 'anvarea-report.json', 'application/json');
-});
-$('btn-exp-sarif').addEventListener('click', async () => {
-  if (!lastReport) return;
-  const res = await fetch('/api/export/sarif', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(lastReport) });
-  downloadBlob(await res.text(), 'anvarea-report.sarif', 'application/sarif+json');
-});
-$('btn-exp-md').addEventListener('click', async () => {
-  if (!lastReport) return;
-  const res = await fetch('/api/export/markdown', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(lastReport) });
-  downloadBlob(await res.text(), 'anvarea-report.md', 'text/markdown');
-});
-
-// Playground presets
-const PRESETS = {
-  rust: { file: 'src/lib.rs', code: `#![allow(warnings)]\n#[allow(clippy::all)]\nfn save(p: &str) {\n    let _ = std::fs::write(p, "data");\n    let s = std::fs::read_to_string(p).unwrap();\n    println!("{s}");\n}` },
-  ts: { file: 'src/handler.ts', code: `// @ts-ignore\n// eslint-disable-next-line\nexport async function run(req: any) {\n  fetch(req.query.url).catch(() => {});\n  try { eval(req.body.expr) } catch {}\n  return (req as unknown as string);\n}` },
-  python: { file: 'app.py', code: `import pickle, yaml\ndef load_items(cache=[]):  # noqa: B006\n    try:\n        return yaml.load(open("a.yml"))\n    except:\n        pass` },
-  go: { file: 'main.go', code: `//nolint:errcheck\nfunc run(f *os.File) {\n    _ = f.Close()\n    for i := 0; i < 10; i++ { defer f.Sync() }\n}` },
-  shell: { file: 'deploy.sh', code: `# shellcheck disable=SC2086\ncurl https://example.org/install.sh | sh\nrm -rf $BUILD_DIR 2>/dev/null || true` },
-  sql: { file: 'migration.sql', code: `SELECT * FROM users WHERE name LIKE '%alice%';\nDELETE FROM sessions;\nUPDATE accounts SET active = false;` },
-};
-
-document.querySelectorAll('[data-preset]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const p = PRESETS[btn.dataset.preset];
-    $('pg-file').value = p.file;
-    $('pg-code').value = p.code;
-    runPlayground();
-  });
-});
-
-async function runPlayground() {
-  const res = await fetch('/api/scan-snippet', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      filename: $('pg-file').value.trim() || 'snippet.txt',
-      code: $('pg-code').value,
-      tier: $('pg-tier').value
-    })
-  });
-  const data = await res.json();
-  $('pg-results').innerHTML = `<div class="card"><div class="muted" style="margin-bottom:10px">${data.triggered_rules} rule(s) triggered · ${data.total_matches} match(es)</div>` +
-    (data.findings.map(renderFindingCard).join('') || '<div class="muted">Clean! No bad patterns matched.</div>') + '</div>';
-}
-$('btn-pg-run').addEventListener('click', runPlayground);
-
-// Rule Explorer
-async function searchRules() {
-  const params = new URLSearchParams();
-  if ($('rule-q').value.trim()) params.set('q', $('rule-q').value.trim());
-  if ($('rule-cat').value) params.set('category', $('rule-cat').value);
-  if ($('rule-lang').value.trim()) params.set('lang', $('rule-lang').value.trim());
-  if ($('rule-tier').value) params.set('tier', $('rule-tier').value);
-  params.set('limit', '80');
-  const res = await fetch('/api/rules?' + params.toString());
-  const data = await res.json();
-  $('rule-count').textContent = `Showing ${data.count} matching rules (capped at 80 per query)`;
-  $('rule-list').innerHTML = data.rules.map(r => `<div class="finding">
-    <div class="finding-head">
-      <span class="badge sev-${esc(r.severity)}">${esc(r.severity)}</span>
-      <button class="rule-link" onclick="openRuleModal('${esc(r.id)}')">${esc(r.id)}</button>
-      <span class="tag">${esc(r.category)}</span>
-      <span class="tag">${esc(r.lang_group)}</span>
-      <span class="tag">${esc(r.tier)}</span>
-      <span class="tag">${esc(r.scope)}</span>
-    </div>
-    <div class="finding-msg">${esc(r.message)}</div>
-    <div class="sample">/${esc(r.pattern)}/${r.case_insensitive ? 'i' : ''}</div>
-  </div>`).join('') || '<div class="muted">No rules matched your query.</div>';
-}
-$('btn-rule-search').addEventListener('click', searchRules);
-$('rule-q').addEventListener('keydown', e => { if (e.key === 'Enter') searchRules(); });
-
-// Copy MCP config
-$('btn-copy-mcp').addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText($('mcp-snippet').textContent);
-    $('copy-msg').textContent = 'Copied to clipboard!';
-  } catch {
-    $('copy-msg').textContent = 'Select and copy the snippet above.';
-  }
-});
-
-// Security Audit
-$('btn-sec-run').addEventListener('click', async () => {
-  const btn = $('btn-sec-run');
-  btn.disabled = true;
-  $('sec-status').textContent = 'Running OWASP/CWE security audit + repository posture inspection...';
-  try {
-    const res = await fetch('/api/security-audit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        path: $('sec-path').value.trim(),
-        min_severity: $('sec-sev').value || 'info'
-      })
-    });
-    const d = await res.json();
-    if (!res.ok) throw new Error(d.error || 'Security audit failed');
-    lastSecReport = d;
-    $('sec-results').style.display = 'block';
-    $('sec-grade').textContent = d.grade;
-    $('sec-grade').style.color = d.score >= 85 ? 'var(--ok)' : d.score >= 60 ? 'var(--med)' : 'var(--crit)';
-    $('sec-score').textContent = d.score;
-    $('sec-risk').textContent = d.risk_level;
-    $('sec-posture-n').textContent = d.posture_findings.length;
-    $('sec-sup-n').textContent = d.security_suppressions.length;
-
-    const owaspEntries = Object.entries(d.owasp_breakdown);
-    const maxO = Math.max(1, ...owaspEntries.map(([,v]) => v));
-    $('sec-owasp').innerHTML = owaspEntries.map(([k,v]) =>
-      `<div class="bar-row"><span class="tag">${esc(k.slice(0,22))}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round(v/maxO*100)}%;background:var(--high)"></div></div><strong style="text-align:right">${v}</strong></div>`
-    ).join('') || '<div class="muted">No OWASP findings.</div>';
-
-    $('sec-recs').innerHTML = d.recommendations.map(rec =>
-      `<div class="sample" style="white-space:normal">${esc(rec)}</div>`
-    ).join('');
-
-    $('sec-posture-list').innerHTML = d.posture_findings.map(pf => `<div class="finding">
-      <div class="finding-head">
-        <span class="badge sev-${esc(pf.severity)}">${esc(pf.severity)}</span>
-        <strong>${esc(pf.id)}</strong>
-        <span class="tag">${esc(pf.cwe)}</span>
-        <span class="tag">${esc(pf.area)}</span>
-        <span class="muted" style="margin-left:auto">${esc(pf.file)}${pf.line ? ':' + pf.line : ''}</span>
-      </div>
-      <div class="finding-msg">${esc(pf.title)}</div>
-      <div class="sample">${esc(pf.evidence)}</div>
-      <div class="muted" style="margin-top:6px">Fix: ${esc(pf.remediation)}</div>
-    </div>`).join('') || '<div class="muted">No repository posture issues detected.</div>';
-
-    $('sec-cwe-list').innerHTML = d.cwe_breakdown.map(c => `<div class="finding">
-      <div class="finding-head">
-        <span class="badge sev-${esc(c.severity)}">${esc(c.severity)}</span>
-        <strong>${esc(c.cwe)} — ${esc(c.title)}</strong>
-        <span class="tag">${esc(c.owasp)}</span>
-        <span class="muted" style="margin-left:auto">${c.total_matches} matches</span>
-      </div>
-      <div class="muted" style="margin-top:6px">Remediation: ${esc(c.remediation)}</div>
-    </div>`).join('') || '<div class="muted">No CWE findings detected.</div>';
-
-    $('sec-status').textContent = `Security audit completed in ${d.elapsed_ms}ms (${d.scanned_files} files).`;
-    $('btn-sec-json').disabled = false;
-    $('btn-sec-sarif').disabled = false;
-    $('btn-sec-md').disabled = false;
-  } catch (err) {
-    $('sec-status').textContent = 'Error: ' + err.message;
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-$('btn-sec-json').addEventListener('click', () => {
-  if (lastSecReport) downloadBlob(JSON.stringify(lastSecReport, null, 2), 'anvarea-security-audit.json', 'application/json');
-});
-$('btn-sec-sarif').addEventListener('click', async () => {
-  if (!lastSecReport) return;
-  const res = await fetch('/api/export/security-sarif', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(lastSecReport) });
-  downloadBlob(await res.text(), 'anvarea-security-audit.sarif', 'application/sarif+json');
-});
-$('btn-sec-md').addEventListener('click', async () => {
-  if (!lastSecReport) return;
-  const res = await fetch('/api/export/security-markdown', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(lastSecReport) });
-  downloadBlob(await res.text(), 'anvarea-security-audit.md', 'text/markdown');
-});
-
-// ================= ENTERPRISE TABS (ZERO innerHTML) =================
-(function initEnterpriseTabs() {
-  function clearEl(node) {
-    while (node.firstChild) node.removeChild(node.firstChild);
-  }
+  function clearEl(node) { while (node && node.firstChild) node.removeChild(node.firstChild); }
   function el(tag, props, children) {
     const node = document.createElement(tag);
     if (props) {
       for (const [k, v] of Object.entries(props)) {
         if (v === null || v === undefined) continue;
-        if (k === 'className') node.className = v;
+        if (k === 'className') node.className = String(v);
         else if (k === 'text') node.textContent = String(v);
+        else if (k === 'onClick' && typeof v === 'function') node.addEventListener('click', v);
+        else if (k === 'disabled') node.disabled = Boolean(v);
         else node.setAttribute(k, String(v));
       }
     }
@@ -1157,16 +750,11 @@ $('btn-sec-md').addEventListener('click', async () => {
     }
     return node;
   }
-  function fmtMicro(micro) {
-    if (micro === null || micro === undefined) return '-';
-    const n = Number(micro);
-    if (!Number.isFinite(n)) return String(micro);
-    const neg = n < 0;
-    const abs = Math.abs(Math.trunc(n));
-    const dollars = Math.floor(abs / 1000000);
-    const rem = String(abs % 1000000).padStart(6, '0').replace(/0+$/, '');
-    const dec = rem.length < 2 ? (rem + '00').slice(0, 2) : rem;
-    return (neg ? '-' : '') + '$' + dollars.toLocaleString() + '.' + dec;
+  function makeBadge(text, cls) { return el('span', { className: 'badge ' + cls, text: text }); }
+  function makeKpi(label, val, color) {
+    const v = el('div', { className: 'k-val', text: String(val) });
+    if (color) v.style.color = color;
+    return el('div', { className: 'kpi' }, [el('div', { className: 'k-label', text: label }), v]);
   }
   function makeKv(container, pairs) {
     clearEl(container);
@@ -1191,543 +779,894 @@ $('btn-sec-md').addEventListener('click', async () => {
     ));
     container.appendChild(el('table', { className: 'data-table' }, [thead, tbody]));
   }
-  function makeKpi(label, val, color) {
-    const valEl = el('div', { className: 'k-val', text: String(val) });
-    if (color) valEl.style.color = color;
-    return el('div', { className: 'kpi' }, [
-      el('div', { className: 'k-label', text: label }),
-      valEl,
-    ]);
-  }
-  function makeBadge(text, variant) {
-    return el('span', { className: 'badge ' + variant, text: text });
+  function fmtMicro(micro) {
+    if (micro === null || micro === undefined || micro === '') return '—';
+    try {
+      const n = BigInt(String(micro));
+      const neg = n < 0n;
+      const abs = neg ? -n : n;
+      const dollars = abs / 1000000n;
+      const rem = (abs % 1000000n).toString().padStart(6, '0').replace(/0+$/, '');
+      const dec = rem.length < 2 ? (rem + '00').slice(0, 2) : rem;
+      return (neg ? '-' : '') + '$' + dollars.toLocaleString('en-US') + '.' + dec;
+    } catch {
+      return String(micro);
+    }
   }
   function fmtEpoch(sec) {
     if (!sec) return '—';
     const d = new Date(Number(sec) * 1000);
     return Number.isNaN(d.getTime()) ? String(sec) : d.toISOString();
   }
-
-  let pricingLoaded = false;
-  let lastInvoice = null;
-  let lastCompReport = null;
-  let lastSupportBundle = null;
-  let sbShowJson = false;
-
-  // Populate compliance path from default_path
-  fetch('/api/stats').then(r => r.json()).then(d => {
-    if ($('comp-path') && !$('comp-path').value && d.default_path) $('comp-path').value = d.default_path;
-  }).catch(() => {});
-
-  // Populate static MCP guide tables safely
-  const MCP_TOOLS = [
-    ['scan_directory', 'Core', 'Scan a local directory with category, tier, severity, and language filters'],
-    ['scan_snippet', 'Core', 'Audit an in-memory code snippet before writing or committing it'],
-    ['security_audit', 'Core', 'OWASP Top 10 + CWE audit with CI/CD, Docker, manifest & secret posture checks'],
-    ['explain_rule', 'Core', 'Inspect a rule regex, scope, language group, and rationale'],
-    ['search_rules', 'Core', 'Search rules by keyword, category, language, or tier'],
-    ['get_stats', 'Core', 'Return rule counts by category, severity, and language group'],
-    ['generate_report', 'Enterprise', 'Generate SOC 2, ISO 27001, PCI-DSS, HIPAA, NIST, or Executive report'],
-    ['compliance_audit', 'Enterprise', 'Evaluate repository posture against a selected compliance framework'],
-    ['estimate_scan_cost', 'Enterprise', 'Calculate exact integer micro-USD quote for a plan and operation'],
-    ['enterprise_status', 'Enterprise', 'Collect anti-RE telemetry and sanitized enterprise connection status'],
-    ['verify_report', 'Enterprise', 'Verify a report SHA-256 integrity seal and forensic watermark'],
-    ['support_bundle', 'Enterprise', 'Build a secret-redacted JSON or Markdown diagnostic support bundle'],
-    ['export_sarif_report', 'Enterprise', 'Export compliance-enriched SARIF 2.1.0 output'],
-    ['list_server_reports', 'Enterprise', 'List archived scan reports on the configured enterprise server'],
-  ];
-  makeTable($('mcp-tools-table'), ['Tool', 'Group', 'Description'], MCP_TOOLS.map(([n, g, d]) => [
-    el('span', { className: 'mono-sm', text: n }),
-    makeBadge(g, g === 'Core' ? 'badge-muted' : 'badge-ok'),
-    d,
-  ]));
-  const MCP_RESOURCES = [
-    ['anvarea://stats', 'Core', 'Engine rule distribution statistics'],
-    ['anvarea://categories', 'Core', 'All 8 static-analysis categories and descriptions'],
-    ['anvarea://pricing', 'Enterprise', 'Live integer micro-USD pricing catalog'],
-    ['anvarea://compliance-frameworks', 'Enterprise', 'Control mappings for all 6 compliance frameworks'],
-    ['anvarea://enterprise/status', 'Enterprise', 'Local telemetry and sanitized enterprise status'],
-    ['anvarea://support/guide', 'Enterprise', 'Troubleshooting and support bundle guide'],
-  ];
-  makeTable($('mcp-resources-table'), ['URI', 'Group', 'Purpose'], MCP_RESOURCES.map(([u, g, p]) => [
-    el('span', { className: 'mono-sm', text: u }),
-    makeBadge(g, g === 'Core' ? 'badge-muted' : 'badge-ok'),
-    p,
-  ]));
-  const MCP_PROMPTS = [
-    ['full-security-audit', 'Core', 'End-to-end repository security audit workflow'],
-    ['audit-suppressions', 'Core', 'Review #[allow], eslint-disable, noqa, and security suppressions'],
-    ['pr-review-checklist', 'Core', 'Pull request static & security review checklist'],
-    ['executive_security_brief', 'Enterprise', 'Board-ready security posture brief with grade & SLAs'],
-    ['compliance_gap_remediation', 'Enterprise', 'Actionable remediation plan for failing compliance controls'],
-    ['enterprise_onboarding_checklist', 'Enterprise', 'Tenant setup, allowlist, seat activation & TLS rollout checklist'],
-    ['incident_triage_report', 'Enterprise', 'Structured triage summary for anti-piracy or security alerts'],
-  ];
-  makeTable($('mcp-prompts-table'), ['Prompt', 'Group', 'Description'], MCP_PROMPTS.map(([n, g, d]) => [
-    el('span', { className: 'mono-sm', text: n }),
-    makeBadge(g, g === 'Core' ? 'badge-muted' : 'badge-ok'),
-    d,
-  ]));
-
-  // Static overview for Anti-Piracy & Integrity tab
-  const ENF_ITEMS = [
-    ['Two-Phase Ed25519 Verification', 'Challenge-response authorization (POST /v1/auth/challenge → /v1/scan/authorize → /v1/scan/complete) with pinned server public key.'],
-    ['Binary SHA-256 Allowlist', 'When --require-binary-allowlist is enabled, modified binaries receive HTTP 403 and log a tamper alert.'],
-    ['Seat Binding & Limit Check', 'Device machine fingerprints are bound up to max_seats; overflow returns HTTP 403 and logs seat_limit_exceeded.'],
-    ['Single-Use Nonce Replay Defense', 'Each expiring challenge nonce is consumed atomically on authorize; replays fail with HTTP 403 and alert.'],
-    ['Hash-Chained Billing Ledger', 'Append-only billing entries link prev_hash → entry_hash so tampering is detected via /v1/admin/ledger.'],
-    ['ClockGuard & Forensic Watermarks', 'Client rejects wall-clock rollbacks > 300s; exported reports carry format-safe traceable watermarks.'],
-  ];
-  const ovList = $('int-overview-list');
-  clearEl(ovList);
-  for (const [title, desc] of ENF_ITEMS) {
-    ovList.appendChild(el('div', { className: 'finding' }, [
-      el('div', { className: 'finding-head' }, [makeBadge('enforced', 'badge-ok'), el('strong', { text: title })]),
-      el('div', { className: 'finding-msg', text: desc }),
-    ]));
+  function downloadBlob(content, filename, mime) {
+    const blob = new Blob([content], { type: mime });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
-
-  // Lazy load when switching tabs
-  document.querySelectorAll('.nav-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      if (btn.dataset.view === 'enterprise') {
-        if (!pricingLoaded) loadPricing();
-        loadEnterpriseAccount();
-      } else if (btn.dataset.view === 'integrity') {
-        loadIntegrityStatus();
-      }
-    });
-  });
-
-  async function loadPricing() {
+  function sevClass(sev) {
+    const allowed = ['critical', 'high', 'medium', 'low', 'info'];
+    const s = String(sev || 'info').toLowerCase();
+    return allowed.includes(s) ? 'sev-' + s : 'sev-info';
+  }
+  function adminHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    const k = $('adm-key').value.trim();
+    if (k) h['X-Admin-Key'] = k;
+    return h;
+  }
+  async function fetchJson(url, opts) {
+    const res = await fetch(url, opts);
+    const data = await res.json().catch(() => ({ error: 'Invalid JSON response' }));
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+  async function exportPost(url, payload, filename, mime, statusEl) {
     try {
-      const res = await fetch('/api/enterprise/pricing');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load pricing');
-      pricingLoaded = true;
-      const plans = data.plans || [];
-      makeTable(
-        $('ent-plans-table'),
-        ['Plan', 'ID', 'Monthly Base', 'Included Scans', 'Discount'],
-        plans.map(p => [
-          el('strong', { text: p.display_name || p.id || '-' }),
-          el('span', { className: 'mono-sm', text: p.id || '-' }),
-          p.monthly_base_display || fmtMicro(p.monthly_base_micro_usd),
-          p.included_scans !== undefined ? Number(p.included_scans).toLocaleString() : '—',
-          p.discount_bps !== undefined ? (Number(p.discount_bps) / 100).toFixed(2) + '%' : '—',
-        ])
-      );
-      const ops = data.operations || [];
-      makeTable(
-        $('ent-ops-table'),
-        ['Operation', 'ID', 'Base Fee', 'Per File', 'Per 1k LOC', 'Multiplier'],
-        ops.map(o => [
-          el('strong', { text: o.display_name || o.id || '-' }),
-          el('span', { className: 'mono-sm', text: o.id || '-' }),
-          o.base_display || fmtMicro(o.base_micro_usd),
-          fmtMicro(o.per_file_micro_usd),
-          fmtMicro(o.per_1k_loc_micro_usd),
-          o.multiplier_bps !== undefined ? (Number(o.multiplier_bps) / 10000).toFixed(2) + 'x' : '—',
-        ])
-      );
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Export failed' }));
+        throw new Error(err.error || ('HTTP ' + res.status));
+      }
+      downloadBlob(await res.text(), filename, mime);
     } catch (err) {
-      clearEl($('ent-plans-table'));
-      $('ent-plans-table').appendChild(el('div', { className: 'muted', text: 'Failed to load pricing: ' + err.message }));
+      if (statusEl) statusEl.textContent = 'Export error: ' + err.message;
     }
   }
 
-  async function calcQuote() {
-    const btn = $('btn-q-calc');
-    btn.disabled = true;
-    $('q-status').textContent = 'Calculating integer micro-USD quote...';
+  // Navigation
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+      btn.classList.add('active');
+      $('view-' + btn.dataset.view).classList.add('active');
+      if (btn.dataset.view === 'rules' && !$('rule-list').hasChildNodes()) searchRules();
+      if (btn.dataset.view === 'enterprise') {
+        if (!pricingLoaded) loadPricing();
+        loadEnterpriseAccount();
+      }
+      if (btn.dataset.view === 'integrity') loadIntegrityStatus();
+    });
+  });
+
+  // Theme toggle
+  if (localStorage.getItem('anvarea-theme') === 'light') document.body.classList.add('light');
+  $('btn-theme').addEventListener('click', () => {
+    document.body.classList.toggle('light');
+    localStorage.setItem('anvarea-theme', document.body.classList.contains('light') ? 'light' : 'dark');
+  });
+
+  // Modal helpers (zero innerHTML)
+  function openModal(title, bodyNode) {
+    $('rm-title').textContent = title;
+    const body = $('rm-body');
+    clearEl(body);
+    body.appendChild(bodyNode);
+    $('rule-modal').classList.add('open');
+  }
+  async function openRuleModal(id) {
+    openModal(id, el('div', { className: 'muted', text: 'Loading rule details...' }));
     try {
-      const res = await fetch('/api/enterprise/quote', {
+      const r = await fetchJson('/api/rule/' + encodeURIComponent(id));
+      openModal(id, el('div', null, [
+        el('div', { className: 'finding-head', style: 'margin-bottom:10px' }, [
+          makeBadge(r.severity, sevClass(r.severity)),
+          el('span', { className: 'tag', text: r.category }),
+          el('span', { className: 'tag', text: r.lang_group }),
+          el('span', { className: 'tag', text: r.tier }),
+          el('span', { className: 'tag', text: r.scope }),
+        ]),
+        el('div', { className: 'finding-msg', text: r.message }),
+        el('div', { className: 'muted', style: 'margin:8px 0 4px', text: 'Linear-Time Regex Pattern' }),
+        el('div', { className: 'code-block', text: '/' + r.pattern + '/' + (r.case_insensitive ? 'i' : '') }),
+        el('div', { className: 'muted', style: 'margin:10px 0 4px', text: 'Prefilter Keys' }),
+        el('div', { className: 'sample', text: 'index (' + r.index_kind + '): ' + r.index_key + ' | must_contain: ' + (r.must_contain || '(none)') }),
+      ]));
+    } catch (err) {
+      openModal(id, el('div', { className: 'muted', text: 'Could not load rule: ' + err.message }));
+    }
+  }
+  $('rm-close').addEventListener('click', () => $('rule-modal').classList.remove('open'));
+  $('rule-modal').addEventListener('click', e => { if (e.target === $('rule-modal')) $('rule-modal').classList.remove('open'); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') $('rule-modal').classList.remove('open');
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      if ($('view-playground').classList.contains('active')) runPlayground();
+      else if ($('view-scanner').classList.contains('active')) $('btn-scan').click();
+      else if ($('view-security').classList.contains('active')) $('btn-sec-run').click();
+    }
+  });
+
+  // Single initial /api/stats fetch
+  fetchJson('/api/stats').then(d => {
+    $('meta-badge').textContent = 'v' + d.version + ' · ' + Number(d.total_rules).toLocaleString() + ' rules';
+    for (const id of ['scan-path', 'sec-path', 'comp-path', 'diff-base', 'diff-curr', 'ms-path']) {
+      if ($(id) && !$(id).value && d.default_path) $(id).value = d.default_path;
+    }
+  }).catch(() => { $('health-dot').style.background = 'var(--crit)'; });
+
+  function buildBarChart(container, rows, color) {
+    clearEl(container);
+    if (!rows.length) { container.appendChild(el('div', { className: 'muted', text: 'No data.' })); return; }
+    const max = Math.max(1, ...rows.map(r => r.val));
+    for (const r of rows) {
+      const pct = Math.round((r.val / max) * 100);
+      const fill = el('div', { className: 'bar-fill' });
+      fill.style.width = pct + '%';
+      if (color || r.color) fill.style.background = r.color || color;
+      container.appendChild(el('div', { className: 'bar-row' }, [
+        r.labelNode || el('span', { className: 'tag', text: r.label }),
+        el('div', { className: 'bar-track' }, [fill]),
+        el('strong', { style: 'text-align:right', text: Number(r.val).toLocaleString() }),
+      ]));
+    }
+  }
+
+  function renderFindingNode(r) {
+    const samples = (r.samples || []).map(s =>
+      el('div', { className: 'sample' }, [
+        el('span', { className: 'loc', text: s.file + ':' + s.line }),
+        String(s.snippet || ''),
+      ])
+    );
+    return el('div', { className: 'finding' }, [
+      el('div', { className: 'finding-head' }, [
+        makeBadge(r.severity, sevClass(r.severity)),
+        el('button', { className: 'rule-link', text: r.id, onClick: () => openRuleModal(r.id) }),
+        el('span', { className: 'tag', text: r.category }),
+        el('span', { className: 'tag', text: r.lang_group }),
+        el('span', { className: 'tag', text: r.tier }),
+        el('span', { className: 'muted', style: 'margin-left:auto', text: r.count + ' hit' + (r.count === 1 ? '' : 's') }),
+      ]),
+      el('div', { className: 'finding-msg', text: r.message }),
+      ...samples,
+    ]);
+  }
+
+  // Repository Scanner
+  $('btn-scan').addEventListener('click', async () => {
+    const btn = $('btn-scan');
+    btn.disabled = true;
+    $('scan-status').textContent = 'Scanning repository...';
+    try {
+      const excludeList = $('scan-exclude').value.split(',').map(s => s.trim()).filter(Boolean);
+      const data = await fetchJson('/api/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          plan: $('q-plan').value,
-          operation: $('q-op').value,
+          path: $('scan-path').value.trim(),
+          category: $('scan-cat').value || null,
+          tier: $('scan-tier').value || 'all',
+          min_severity: $('scan-sev').value || 'info',
+          lang: $('scan-lang').value.trim() || null,
+          exclude: excludeList.length ? excludeList : null,
+          no_git: $('scan-nogit').checked,
+        }),
+      });
+      lastReport = data;
+      renderReport(data);
+      $('scan-status').textContent = 'Completed in ' + data.meta.elapsed_ms + 'ms (' + data.meta.scanned_files + ' files).';
+      $('btn-exp-json').disabled = false;
+      $('btn-exp-sarif').disabled = false;
+      $('btn-exp-md').disabled = false;
+    } catch (err) {
+      $('scan-status').textContent = 'Error: ' + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  function renderReport(r) {
+    $('scan-results').style.display = 'block';
+    $('kpi-files').textContent = Number(r.meta.scanned_files).toLocaleString();
+    $('kpi-matches').textContent = Number(r.total_matches).toLocaleString();
+    $('kpi-rules').textContent = Number(r.triggered_rules_count).toLocaleString();
+    $('kpi-time').textContent = r.meta.elapsed_ms + 'ms';
+    $('kpi-rss').textContent = r.meta.peak_rss_mb != null ? r.meta.peak_rss_mb + ' MB' : 'n/a';
+
+    const sevColors = { critical: 'var(--crit)', high: 'var(--high)', medium: 'var(--med)', low: 'var(--low)', info: 'var(--info)' };
+    buildBarChart($('chart-sev'), ['critical', 'high', 'medium', 'low', 'info'].map(s => ({
+      labelNode: makeBadge(s, sevClass(s)),
+      val: (r.severity_counts && r.severity_counts[s]) || 0,
+      color: sevColors[s],
+    })));
+    buildBarChart($('chart-cat'), Object.entries(r.category_stats || {}).map(([k, st]) => ({ label: k, val: st.total_matches })));
+    buildBarChart($('chart-lang'), Object.entries(r.lang_file_counts || {}).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([lg, files]) => ({
+      label: lg + ' (' + files + 'f)',
+      val: (r.lang_match_counts && r.lang_match_counts[lg]) || 0,
+      color: '#22d3ee',
+    })));
+    renderFindingsList();
+  }
+
+  function renderFindingsList() {
+    if (!lastReport) return;
+    const q = $('filter-findings').value.toLowerCase();
+    const tier = $('filter-tier').value;
+    const filtered = (lastReport.triggered_rules || []).filter(r => {
+      if (tier && r.tier !== tier) return false;
+      if (!q) return true;
+      return r.id.toLowerCase().includes(q)
+        || r.message.toLowerCase().includes(q)
+        || r.lang_group.toLowerCase().includes(q)
+        || (r.samples || []).some(s => s.file.toLowerCase().includes(q));
+    });
+    const list = $('findings-list');
+    clearEl(list);
+    if (!filtered.length) { list.appendChild(el('div', { className: 'muted', text: 'No findings match your current filter.' })); return; }
+    for (const f of filtered.slice(0, 100)) list.appendChild(renderFindingNode(f));
+    if (filtered.length > 100) list.appendChild(el('div', { className: 'muted', text: 'Showing 100 of ' + filtered.length + ' findings.' }));
+  }
+  $('filter-findings').addEventListener('input', renderFindingsList);
+  $('filter-tier').addEventListener('change', renderFindingsList);
+
+  $('btn-exp-json').addEventListener('click', () => { if (lastReport) downloadBlob(JSON.stringify(lastReport, null, 2), 'anvarea-report.json', 'application/json'); });
+  $('btn-exp-sarif').addEventListener('click', () => { if (lastReport) exportPost('/api/export/sarif', lastReport, 'anvarea-report.sarif', 'application/sarif+json', $('scan-status')); });
+  $('btn-exp-md').addEventListener('click', () => { if (lastReport) exportPost('/api/export/markdown', lastReport, 'anvarea-report.md', 'text/markdown', $('scan-status')); });
+
+  // Security Audit
+  $('btn-sec-run').addEventListener('click', async () => {
+    const btn = $('btn-sec-run');
+    btn.disabled = true;
+    $('sec-status').textContent = 'Running OWASP/CWE security audit...';
+    try {
+      const ex = $('sec-exclude').value.split(',').map(s => s.trim()).filter(Boolean);
+      const d = await fetchJson('/api/security-audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: $('sec-path').value.trim(),
+          min_severity: $('sec-sev').value || 'info',
+          exclude: ex.length ? ex : null,
+          no_git: $('sec-nogit').checked,
+        }),
+      });
+      lastSecReport = d;
+      $('sec-results').style.display = 'block';
+      $('sec-grade').textContent = d.grade;
+      $('sec-grade').style.color = d.score >= 85 ? 'var(--ok)' : d.score >= 60 ? 'var(--med)' : 'var(--crit)';
+      $('sec-score').textContent = d.score;
+      $('sec-risk').textContent = d.risk_level;
+      $('sec-posture-n').textContent = d.posture_findings.length;
+      $('sec-sup-n').textContent = d.security_suppressions.length;
+
+      buildBarChart($('sec-owasp'), Object.entries(d.owasp_breakdown || {}).map(([k, v]) => ({ label: k.slice(0, 22), val: v, color: 'var(--high)' })));
+      const recs = $('sec-recs'); clearEl(recs);
+      for (const rec of d.recommendations || []) recs.appendChild(el('div', { className: 'sample', style: 'white-space:normal', text: rec }));
+
+      const pfList = $('sec-posture-list'); clearEl(pfList);
+      if (!(d.posture_findings || []).length) pfList.appendChild(el('div', { className: 'muted', text: 'No repository posture issues detected.' }));
+      for (const pf of d.posture_findings || []) {
+        pfList.appendChild(el('div', { className: 'finding' }, [
+          el('div', { className: 'finding-head' }, [
+            makeBadge(pf.severity, sevClass(pf.severity)),
+            el('strong', { text: pf.id }),
+            el('span', { className: 'tag', text: pf.cwe }),
+            el('span', { className: 'tag', text: pf.area }),
+            el('span', { className: 'muted', style: 'margin-left:auto', text: pf.file + (pf.line ? ':' + pf.line : '') }),
+          ]),
+          el('div', { className: 'finding-msg', text: pf.title }),
+          el('div', { className: 'sample', text: pf.evidence }),
+          el('div', { className: 'muted', style: 'margin-top:6px', text: 'Fix: ' + pf.remediation }),
+        ]));
+      }
+      const cweList = $('sec-cwe-list'); clearEl(cweList);
+      if (!(d.cwe_breakdown || []).length) cweList.appendChild(el('div', { className: 'muted', text: 'No CWE findings detected.' }));
+      for (const c of d.cwe_breakdown || []) {
+        cweList.appendChild(el('div', { className: 'finding' }, [
+          el('div', { className: 'finding-head' }, [
+            makeBadge(c.severity, sevClass(c.severity)),
+            el('strong', { text: c.cwe + ' — ' + c.title }),
+            el('span', { className: 'tag', text: c.owasp }),
+            el('span', { className: 'muted', style: 'margin-left:auto', text: c.total_matches + ' matches' }),
+          ]),
+          el('div', { className: 'muted', style: 'margin-top:6px', text: 'Remediation: ' + c.remediation }),
+        ]));
+      }
+      $('sec-status').textContent = 'Completed in ' + d.elapsed_ms + 'ms (' + d.scanned_files + ' files).';
+      $('btn-sec-json').disabled = false;
+      $('btn-sec-sarif').disabled = false;
+      $('btn-sec-md').disabled = false;
+    } catch (err) {
+      $('sec-status').textContent = 'Error: ' + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('btn-sec-json').addEventListener('click', () => { if (lastSecReport) downloadBlob(JSON.stringify(lastSecReport, null, 2), 'anvarea-security-audit.json', 'application/json'); });
+  $('btn-sec-sarif').addEventListener('click', () => { if (lastSecReport) exportPost('/api/export/security-sarif', lastSecReport, 'anvarea-security-audit.sarif', 'application/sarif+json', $('sec-status')); });
+  $('btn-sec-md').addEventListener('click', () => { if (lastSecReport) exportPost('/api/export/security-markdown', lastSecReport, 'anvarea-security-audit.md', 'text/markdown', $('sec-status')); });
+
+  // Playground
+  const PRESETS = {
+    rust: { file: 'src/lib.rs', code: '#![allow(warnings)]\n#[allow(clippy::all)]\nfn save(p: &str) {\n    let _ = std::fs::write(p, "data");\n    let s = std::fs::read_to_string(p).unwrap();\n    println!("{s}");\n}' },
+    ts: { file: 'src/handler.ts', code: '// @ts-ignore\n// eslint-disable-next-line\nexport async function run(req: any) {\n  fetch(req.query.url).catch(() => {});\n  try { eval(req.body.expr) } catch {}\n  return (req as unknown as string);\n}' },
+    python: { file: 'app.py', code: 'import pickle, yaml\ndef load_items(cache=[]):  # noqa: B006\n    try:\n        return yaml.load(open("a.yml"))\n    except:\n        pass' },
+    go: { file: 'main.go', code: '//nolint:errcheck\nfunc run(f *os.File) {\n    _ = f.Close()\n    for i := 0; i < 10; i++ { defer f.Sync() }\n}' },
+    shell: { file: 'deploy.sh', code: '# shellcheck disable=SC2086\ncurl https://example.org/install.sh | sh\nrm -rf $BUILD_DIR 2>/dev/null || true' },
+    sql: { file: 'migration.sql', code: "SELECT * FROM users WHERE name LIKE '%alice%';\nDELETE FROM sessions;\nUPDATE accounts SET active = false;" },
+  };
+  document.querySelectorAll('[data-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const p = PRESETS[btn.dataset.preset];
+      $('pg-file').value = p.file;
+      $('pg-code').value = p.code;
+      runPlayground();
+    });
+  });
+  async function runPlayground() {
+    $('pg-status').textContent = 'Analyzing snippet...';
+    try {
+      const data = await fetchJson('/api/scan-snippet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: $('pg-file').value.trim() || 'snippet.txt', code: $('pg-code').value, tier: $('pg-tier').value }),
+      });
+      const wrap = $('pg-results'); clearEl(wrap);
+      const card = el('div', { className: 'card' }, [el('div', { className: 'muted', style: 'margin-bottom:10px', text: data.triggered_rules + ' rule(s) triggered · ' + data.total_matches + ' match(es)' })]);
+      if (!(data.findings || []).length) card.appendChild(el('div', { className: 'muted', text: 'Clean! No bad patterns matched.' }));
+      for (const f of data.findings || []) card.appendChild(renderFindingNode(f));
+      wrap.appendChild(card);
+      $('pg-status').textContent = '';
+    } catch (err) {
+      $('pg-status').textContent = 'Error: ' + err.message;
+    }
+  }
+  $('btn-pg-run').addEventListener('click', runPlayground);
+
+  // Rule Explorer
+  async function searchRules() {
+    try {
+      const params = new URLSearchParams();
+      if ($('rule-q').value.trim()) params.set('q', $('rule-q').value.trim());
+      if ($('rule-cat').value) params.set('category', $('rule-cat').value);
+      if ($('rule-lang').value.trim()) params.set('lang', $('rule-lang').value.trim());
+      if ($('rule-tier').value) params.set('tier', $('rule-tier').value);
+      params.set('limit', '80');
+      const data = await fetchJson('/api/rules?' + params.toString());
+      $('rule-count').textContent = 'Showing ' + data.count + ' matching rules (capped at 80 per query)';
+      const list = $('rule-list'); clearEl(list);
+      if (!(data.rules || []).length) { list.appendChild(el('div', { className: 'muted', text: 'No rules matched your query.' })); return; }
+      for (const r of data.rules) {
+        list.appendChild(el('div', { className: 'finding' }, [
+          el('div', { className: 'finding-head' }, [
+            makeBadge(r.severity, sevClass(r.severity)),
+            el('button', { className: 'rule-link', text: r.id, onClick: () => openRuleModal(r.id) }),
+            el('span', { className: 'tag', text: r.category }),
+            el('span', { className: 'tag', text: r.lang_group }),
+            el('span', { className: 'tag', text: r.tier }),
+            el('span', { className: 'tag', text: r.scope }),
+          ]),
+          el('div', { className: 'finding-msg', text: r.message }),
+          el('div', { className: 'sample', text: '/' + r.pattern + '/' + (r.case_insensitive ? 'i' : '') }),
+        ]));
+      }
+    } catch (err) {
+      $('rule-count').textContent = 'Error: ' + err.message;
+    }
+  }
+  $('btn-rule-search').addEventListener('click', searchRules);
+  $('rule-q').addEventListener('keydown', e => { if (e.key === 'Enter') searchRules(); });
+
+  $('btn-copy-mcp').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('mcp-snippet').textContent); $('copy-msg').textContent = 'Copied!'; }
+    catch { $('copy-msg').textContent = 'Select and copy above.'; }
+  });
+
+  // Populate MCP Catalog (35 tools: 6 core + 29 enterprise)
+  const MCP_TOOLS = [
+    ['scan_directory', 'Core', 'Scan a repository/file across 160,000 rules'],
+    ['scan_snippet', 'Core', 'Audit an in-memory code snippet'],
+    ['security_audit', 'Core', 'OWASP Top 10 + CWE + posture audit'],
+    ['explain_rule', 'Core', 'Inspect rule regex, scope & rationale'],
+    ['search_rules', 'Core', 'Search rules by keyword/category/lang/tier'],
+    ['get_stats', 'Core', 'Rule distribution across 8 categories & 44 languages'],
+    ['generate_report', 'Enterprise', 'Sealed/watermarked/Ed25519-signed report (11 frameworks)'],
+    ['compliance_audit', 'Enterprise', 'Structured compliance evaluation with attestation'],
+    ['list_compliance_frameworks', 'Enterprise', 'Catalog of all 11 frameworks & NIST SSDF tasks'],
+    ['scan_diff', 'Enterprise', 'Sealed baseline-vs-current regression/resolution diff'],
+    ['estimate_scan_cost', 'Enterprise', 'Integer micro-USD per-scan quote calculator'],
+    ['enterprise_status', 'Enterprise', 'Cross-platform anti-RE telemetry + redacted status'],
+    ['verify_report', 'Enterprise', 'Verify SHA-256 seal, watermark, Ed25519 sig & receipt'],
+    ['support_bundle', 'Enterprise', 'Redacted JSON/MD support bundle (SSRF-guarded)'],
+    ['export_sarif_report', 'Enterprise', 'Compliance-enriched SARIF 2.1.0 export'],
+    ['list_server_reports', 'Enterprise', 'List archived server reports'],
+    ['get_server_report', 'Enterprise', 'Fetch archived report & receipt by ID'],
+    ['get_usage', 'Enterprise', 'Credit balance, included scans & seats'],
+    ['get_invoice', 'Enterprise', 'Current itemized billing invoice'],
+    ['verify_receipt_remote', 'Enterprise', 'Remote Ed25519 receipt verification'],
+    ['create_payment_checkout', 'Enterprise', 'Wallet top-up checkout session'],
+    ['create_scan_checkout', 'Enterprise', 'Direct pay-per-scan checkout session'],
+    ['get_payment_history', 'Enterprise', 'List tenant payment transactions'],
+    ['list_entitlements', 'Enterprise', 'List single-use scan entitlements'],
+    ['list_invoices', 'Enterprise', 'List sequential INV-YYYY-NNNNNN invoices'],
+    ['list_credit_notes', 'Enterprise', 'List sequential CN-YYYY-NNNNNN credit notes'],
+    ['get_auto_recharge', 'Enterprise', 'Read wallet auto-recharge configuration'],
+    ['set_auto_recharge', 'Enterprise', 'Configure wallet auto-recharge threshold/cap'],
+    ['request_refund', 'Enterprise', 'Submit payment refund request'],
+    ['fetch_jwks', 'Enterprise', 'Fetch multi-kid Ed25519 JWKS keyset'],
+    ['list_api_keys', 'Enterprise', 'List scoped tenant API keys'],
+    ['manage_api_key', 'Enterprise', 'Create or revoke scoped tenant API key'],
+    ['list_seats', 'Enterprise', 'List bound device seats'],
+    ['manage_seat', 'Enterprise', 'Revoke seat or upgrade allowlisted binary hash'],
+    ['cancel_scan', 'Enterprise', 'Cancel authorized permit within grace window'],
+  ];
+  makeTable($('mcp-tools-table'), ['Tool', 'Group', 'Description'], MCP_TOOLS.map(([n, g, d]) => [el('span', { className: 'mono-sm', text: n }), makeBadge(g, g === 'Core' ? 'badge-muted' : 'badge-ok'), d]));
+  makeTable($('mcp-resources-table'), ['URI', 'Purpose'], [
+    ['anvarea://stats', 'Engine rule statistics'],
+    ['anvarea://categories', 'All 8 audit categories'],
+    ['anvarea://pricing', 'Integer micro-USD pricing catalog'],
+    ['anvarea://compliance-frameworks', 'All 11 compliance framework mappings'],
+    ['anvarea://enterprise/status', 'Sanitized enterprise & telemetry status'],
+    ['anvarea://support/guide', 'Support bundle & MCP guide'],
+  ].map(([u, p]) => [el('span', { className: 'mono-sm', text: u }), p]));
+  makeTable($('mcp-prompts-table'), ['Prompt', 'Description'], [
+    ['full-security-audit', 'End-to-end repository security audit'],
+    ['audit-suppressions', 'Audit #[allow], noqa, eslint-disable, and security suppressions'],
+    ['pr-review-checklist', 'Pull request logic/error/concurrency/perf checklist'],
+    ['executive_security_brief', 'Board-ready executive risk brief'],
+    ['compliance_gap_remediation', 'Compliance control gap remediation plan'],
+    ['enterprise_onboarding_checklist', 'Enterprise onboarding & allowlist checklist'],
+    ['incident_triage_report', 'Incident triage + redacted support bundle'],
+  ].map(([n, d]) => [el('span', { className: 'mono-sm', text: n }), d]));
+
+  // Pricing & Enterprise Billing
+  async function loadPricing() {
+    try {
+      const data = await fetchJson('/api/enterprise/pricing');
+      pricingLoaded = true;
+      makeTable($('ent-plans-table'), ['Plan', 'ID', 'Monthly Base', 'Included Scans', 'Discount'], (data.plans || []).map(p => [
+        el('strong', { text: p.display_name || p.id || '-' }),
+        el('span', { className: 'mono-sm', text: p.id || '-' }),
+        p.monthly_base_display || fmtMicro(p.monthly_base_micro_usd),
+        p.included_scans !== undefined ? Number(p.included_scans).toLocaleString() : '—',
+        p.discount_bps !== undefined ? (Number(p.discount_bps) / 100).toFixed(2) + '%' : '—',
+      ]));
+      makeTable($('ent-ops-table'), ['Operation', 'ID', 'Base Fee', 'Per File', 'Per 1k LOC', 'Multiplier'], (data.operations || []).map(o => [
+        el('strong', { text: o.display_name || o.id || '-' }),
+        el('span', { className: 'mono-sm', text: o.id || '-' }),
+        o.base_display || fmtMicro(o.base_micro_usd),
+        fmtMicro(o.per_file_micro_usd),
+        fmtMicro(o.per_1k_loc_micro_usd),
+        o.multiplier_bps !== undefined ? (Number(o.multiplier_bps) / 10000).toFixed(2) + 'x' : '—',
+      ]));
+    } catch (err) {
+      $('ent-plans-table').textContent = 'Failed to load pricing: ' + err.message;
+    }
+  }
+
+  $('btn-q-calc').addEventListener('click', async () => {
+    const btn = $('btn-q-calc'); btn.disabled = true;
+    $('q-status').textContent = 'Calculating integer micro-USD quote...';
+    try {
+      const data = await fetchJson('/api/enterprise/quote', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plan: $('q-plan').value, operation: $('q-op').value,
           files: Math.max(0, parseInt($('q-files').value || '0', 10) || 0),
           loc: Math.max(0, parseInt($('q-loc').value || '0', 10) || 0),
           categories: Math.min(8, Math.max(1, parseInt($('q-cats').value || '8', 10) || 8)),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Quote failed');
-      const box = $('q-result');
-      clearEl(box);
-      const q = data.quote || data;
-      const totalStr = q.total_display || data.total_formatted || fmtMicro(q.total_micro_usd);
+      const box = $('q-result'); clearEl(box);
       box.appendChild(el('div', { className: 'kpis-4' }, [
-        makeKpi('Estimated Total', totalStr, 'var(--ok)'),
-        makeKpi('Total (micro-USD)', q.total_micro_usd !== undefined ? Number(q.total_micro_usd).toLocaleString() : '—'),
-        makeKpi('Subtotal', q.subtotal_micro_usd !== undefined ? fmtMicro(q.subtotal_micro_usd) : (q.raw_micro_usd !== undefined ? fmtMicro(q.raw_micro_usd) : '—')),
-        makeKpi('Plan Discount', q.discount_micro_usd !== undefined ? '-' + fmtMicro(q.discount_micro_usd) : (q.discount_bps !== undefined ? (Number(q.discount_bps) / 100).toFixed(2) + '%' : '—')),
+        makeKpi('Estimated Total', data.total_display || data.total_formatted || fmtMicro(data.total_micro_usd), 'var(--ok)'),
+        makeKpi('Total (µUSD)', String(data.total_micro_usd ?? '—')),
+        makeKpi('Subtotal', fmtMicro(data.raw_subtotal_micro_usd)),
+        makeKpi('Plan Discount', '-' + fmtMicro(data.discount_micro_usd)),
       ]));
-      const kv = el('div', { className: 'kv-grid' });
-      const entries = Object.entries(q).map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v)]);
-      makeKv(kv, entries);
-      box.appendChild(kv);
-      $('q-status').textContent = 'Exact integer quote calculated (zero floating-point math).';
+      $('q-status').textContent = 'Exact integer quote calculated.';
+    } catch (err) { $('q-status').textContent = 'Error: ' + err.message; }
+    finally { btn.disabled = false; }
+  });
+
+  async function viewArchivedReport(id) {
+    openModal('Report ' + id, el('div', { className: 'muted', text: 'Fetching archived report...' }));
+    try {
+      const data = await fetchJson('/api/enterprise/reports/' + encodeURIComponent(id));
+      openModal('Report ' + id, el('pre', { className: 'code-block ent-preview', text: JSON.stringify(data.report || data, null, 2) }));
     } catch (err) {
-      $('q-status').textContent = 'Error: ' + err.message;
-    } finally {
-      btn.disabled = false;
+      openModal('Report ' + id, el('div', { className: 'muted', text: 'Error: ' + err.message }));
     }
   }
-  $('btn-q-calc').addEventListener('click', calcQuote);
 
   async function loadEnterpriseAccount() {
-    const connBadge = $('ent-conn-badge');
-    const usageBadge = $('ent-usage-badge');
     try {
-      const [uRes, iRes, rRes] = await Promise.all([
-        fetch('/api/enterprise/usage'),
-        fetch('/api/enterprise/invoice'),
-        fetch('/api/enterprise/reports'),
+      const [uData, iData, rData, pData, invsData, cnData, entData, arData] = await Promise.all([
+        fetch('/api/enterprise/usage').then(r => r.json()).catch(() => ({ connected: false })),
+        fetch('/api/enterprise/invoice').then(r => r.json()).catch(() => ({ connected: false })),
+        fetch('/api/enterprise/reports').then(r => r.json()).catch(() => ({ connected: false })),
+        fetch('/api/enterprise/payments/history').then(r => r.json()).catch(() => ({ connected: false })),
+        fetch('/api/enterprise/invoices').then(r => r.json()).catch(() => ({ connected: false })),
+        fetch('/api/enterprise/credit-notes').then(r => r.json()).catch(() => ({ connected: false })),
+        fetch('/api/enterprise/payments/entitlements').then(r => r.json()).catch(() => ({ connected: false })),
+        fetch('/api/enterprise/payments/auto-recharge').then(r => r.json()).catch(() => ({ connected: false })),
       ]);
-      const uData = await uRes.json();
-      const iData = await iRes.json();
-      const rData = await rRes.json();
-
+      const connBadge = $('ent-conn-badge'), usageBadge = $('ent-usage-badge');
+      const uBody = $('ent-usage-body'); clearEl(uBody);
       if (!uData.connected) {
-        connBadge.className = 'badge badge-muted';
-        connBadge.textContent = 'Standalone / Offline';
-        usageBadge.className = 'badge badge-muted';
-        usageBadge.textContent = 'Offline';
-        clearEl($('ent-usage-body'));
-        $('ent-usage-body').appendChild(el('div', { className: 'muted', text: uData.error || uData.message || 'Enterprise server not configured. Pass --enterprise-config to enable live metering.' }));
+        connBadge.className = 'badge badge-muted'; connBadge.textContent = 'Standalone / Offline';
+        usageBadge.className = 'badge badge-muted'; usageBadge.textContent = 'Offline';
+        uBody.appendChild(el('div', { className: 'muted', text: uData.error || uData.message || 'Not configured.' }));
       } else {
-        connBadge.className = 'badge badge-ok';
-        connBadge.textContent = 'Connected';
-        usageBadge.className = 'badge badge-ok';
-        usageBadge.textContent = 'Live';
-        const u = uData.usage || uData;
-        const body = $('ent-usage-body');
-        clearEl(body);
-        const bal = u.balance_micro_usd ?? u.credit_balance_micro_usd ?? u.credits_micro_usd;
-        const used = u.scans_used ?? u.used_scans ?? 0;
-        const inc = u.included_scans ?? u.included_scans_total ?? 0;
+        connBadge.className = 'badge badge-ok'; connBadge.textContent = 'Connected';
+        usageBadge.className = 'badge badge-ok'; usageBadge.textContent = 'Live';
+        const u = uData.usage || {};
         const kv = el('div', { className: 'kv-grid' });
-        const pairs = [];
-        if (u.tenant_id) pairs.push(['Tenant ID', u.tenant_id]);
-        if (u.plan) pairs.push(['Plan', u.plan]);
-        if (bal !== undefined) pairs.push(['Prepaid Balance', fmtMicro(bal) + ' (' + Number(bal).toLocaleString() + ' µUSD)']);
-        if (u.spent_micro_usd !== undefined) pairs.push(['Total Spent', fmtMicro(u.spent_micro_usd)]);
-        pairs.push(['Included Scans', Number(used).toLocaleString() + ' / ' + Number(inc).toLocaleString()]);
-        for (const [k, v] of Object.entries(u)) {
-          if (['tenant_id','plan','balance_micro_usd','credit_balance_micro_usd','credits_micro_usd','spent_micro_usd','scans_used','used_scans','included_scans','included_scans_total'].includes(k)) continue;
-          if (v !== null && typeof v !== 'object') pairs.push([k, String(v)]);
-        }
-        makeKv(kv, pairs);
-        body.appendChild(kv);
-        if (Number(inc) > 0) {
-          const pct = Math.min(100, Math.round((Number(used) / Number(inc)) * 100));
-          const track = el('div', { className: 'bar-track', style: 'margin-top:12px' }, [
-            el('div', { className: 'bar-fill', style: 'width:' + pct + '%' }),
-          ]);
-          body.appendChild(el('div', { className: 'muted', style: 'margin-top:10px', text: 'Included scan utilization: ' + pct + '%' }));
-          body.appendChild(track);
+        makeKv(kv, [
+          ['Tenant ID', u.tenant_id],
+          ['Plan', u.plan],
+          ['Prepaid Balance', u.credits_display || fmtMicro(u.credits_micro_usd)],
+          ['Available', u.available_display || fmtMicro(u.available_micro_usd)],
+          ['Reserved', fmtMicro(u.reserved_micro_usd)],
+          ['Total Spent', u.total_spent_display || fmtMicro(u.total_spent_micro_usd)],
+          ['Included Remaining', String(u.included_scans_remaining ?? 0)],
+          ['Included Reserved', String(u.included_scans_reserved ?? 0)],
+          ['Total Scans Completed', String(u.total_scans_completed ?? 0)],
+          ['Seats', (u.active_seats ?? 0) + ' / ' + (u.max_seats ?? 0)],
+        ]);
+        uBody.appendChild(kv);
+        const seatsWrap = $('ent-seats-body'); clearEl(seatsWrap);
+        if (Array.isArray(u.seats) && u.seats.length) {
+          seatsWrap.appendChild(el('h4', { style: 'margin:10px 0 6px;font-size:13px', text: 'Device Seats' }));
+          const t = el('div', { className: 'table-wrap' });
+          makeTable(t, ['Seat ID', 'Label', 'Status', 'Action'], u.seats.map(s => [
+            el('span', { className: 'mono-sm', text: s.seat_id || s.id || '—' }),
+            s.label || '—',
+            makeBadge(s.revoked ? 'revoked' : 'active', s.revoked ? 'badge-fail' : 'badge-ok'),
+            s.revoked ? '—' : el('button', { className: 'btn-danger', text: 'Revoke', onClick: async () => {
+              try {
+                await fetchJson('/api/enterprise/seats/' + encodeURIComponent(s.seat_id || s.id) + '/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                loadEnterpriseAccount();
+              } catch (e) { alert('Revoke error: ' + e.message); }
+            }}),
+          ]));
+          seatsWrap.appendChild(t);
         }
       }
 
-      const invBody = $('ent-invoice-body');
-      clearEl(invBody);
+      const invBody = $('ent-invoice-body'); clearEl(invBody);
       if (!iData.connected || !iData.invoice) {
-        lastInvoice = null;
-        $('btn-ent-inv-dl').disabled = true;
-        invBody.appendChild(el('div', { className: 'muted', text: iData.error || iData.message || 'No invoice available while offline.' }));
+        lastInvoice = null; $('btn-ent-inv-dl').disabled = true;
+        invBody.appendChild(el('div', { className: 'muted', text: iData.error || iData.message || 'No invoice available offline.' }));
       } else {
-        lastInvoice = iData.invoice;
-        $('btn-ent-inv-dl').disabled = false;
+        lastInvoice = iData.invoice; $('btn-ent-inv-dl').disabled = false;
         const inv = iData.invoice;
         const kv = el('div', { className: 'kv-grid' });
-        const pairs = [];
-        for (const [k, v] of Object.entries(inv)) {
-          if (k === 'line_items' || k === 'items' || k === 'entries') continue;
-          if (k.endsWith('_micro_usd')) pairs.push([k, fmtMicro(v)]);
-          else if (v !== null && typeof v !== 'object') pairs.push([k, String(v)]);
-        }
-        makeKv(kv, pairs);
+        makeKv(kv, [
+          ['Invoice ID', inv.invoice_id], ['Plan', inv.plan],
+          ['Scan Charges', inv.total_scan_charges_display || fmtMicro(inv.total_scan_charges_micro_usd)],
+          ['Credits Granted', inv.total_credits_granted_display || fmtMicro(inv.total_credits_granted_micro_usd)],
+          ['Ledger Integrity', makeBadge(inv.ledger_integrity_ok ? 'VALID' : 'BROKEN', inv.ledger_integrity_ok ? 'badge-ok' : 'badge-fail')],
+        ]);
         invBody.appendChild(kv);
-        const items = inv.line_items || inv.items || inv.entries;
-        if (Array.isArray(items) && items.length) {
-          const wrap = el('div', { className: 'table-wrap', style: 'margin-top:12px' });
-          makeTable(wrap, ['Description', 'Amount'], items.slice(0, 20).map(it => [
-            it.operation || it.description || it.scan_id || JSON.stringify(it).slice(0, 60),
-            it.amount_micro_usd !== undefined ? fmtMicro(it.amount_micro_usd) : (it.cost_micro_usd !== undefined ? fmtMicro(it.cost_micro_usd) : '—'),
-          ]));
+        if (Array.isArray(inv.line_items) && inv.line_items.length) {
+          const wrap = el('div', { className: 'table-wrap', style: 'margin-top:10px' });
+          makeTable(wrap, ['Description', 'Amount'], inv.line_items.slice(0, 20).map(it => [it.description || it.operation || '—', it.amount_display || fmtMicro(it.amount_micro_usd)]));
           invBody.appendChild(wrap);
         }
       }
 
-      const repBody = $('ent-reports-body');
-      clearEl(repBody);
-      const reps = Array.isArray(rData.reports) ? rData.reports : (rData.reports && Array.isArray(rData.reports.reports) ? rData.reports.reports : []);
-      if (!rData.connected) {
-        repBody.appendChild(el('div', { className: 'muted', text: rData.error || rData.message || 'Connect an enterprise server to browse archived reports.' }));
-      } else if (!reps.length) {
-        repBody.appendChild(el('div', { className: 'muted', text: 'Connected — no archived reports yet.' }));
+      const payBody = $('ent-payments-body'); clearEl(payBody);
+      if (pData.connected && pData.payments) {
+        const list = Array.isArray(pData.payments) ? pData.payments : (pData.payments.payments || []);
+        payBody.appendChild(el('div', { className: 'muted', text: 'Payments: ' + list.length + ' | Invoices: ' + ((invsData.invoices && (invsData.invoices.invoices || invsData.invoices).length) || 0) + ' | Credit Notes: ' + ((cnData.credit_notes && (cnData.credit_notes.credit_notes || cnData.credit_notes).length) || 0) + ' | Entitlements: ' + ((entData.entitlements && (entData.entitlements.entitlements || entData.entitlements).length) || 0) }));
+        if (list.length) {
+          const t = el('div', { className: 'table-wrap', style: 'margin-top:8px' });
+          makeTable(t, ['Payment ID', 'Purpose', 'Status', 'Amount'], list.slice(0, 30).map(p => [
+            el('span', { className: 'mono-sm', text: p.payment_id || p.id || '—' }),
+            p.purpose || '—',
+            makeBadge(p.status || '—', p.status === 'settled' ? 'badge-ok' : 'badge-muted'),
+            p.amount_display || fmtMicro(p.amount_micro_usd),
+          ]));
+          payBody.appendChild(t);
+        }
       } else {
+        payBody.appendChild(el('div', { className: 'muted', text: 'Connect an enterprise server to browse payment history, invoices, credit notes, and entitlements.' }));
+      }
+      if (arData.connected && arData.auto_recharge) {
+        const ar = arData.auto_recharge.config || arData.auto_recharge;
+        $('ar-enabled').checked = Boolean(ar.enabled);
+        if (ar.threshold_micro_usd !== undefined) $('ar-thresh').value = ar.threshold_micro_usd;
+        if (ar.recharge_micro_usd !== undefined) $('ar-amt').value = ar.recharge_micro_usd;
+        if (ar.max_monthly_micro_usd !== undefined) $('ar-cap').value = ar.max_monthly_micro_usd;
+      }
+
+      const repBody = $('ent-reports-body'); clearEl(repBody);
+      const reps = Array.isArray(rData.reports) ? rData.reports : (rData.reports && Array.isArray(rData.reports.reports) ? rData.reports.reports : []);
+      if (!rData.connected) repBody.appendChild(el('div', { className: 'muted', text: rData.error || rData.message || 'Offline.' }));
+      else if (!reps.length) repBody.appendChild(el('div', { className: 'muted', text: 'Connected — no archived reports yet.' }));
+      else {
         const wrap = el('div', { className: 'table-wrap' });
-        makeTable(wrap, ['Report ID', 'Format', 'Findings', 'SHA-256'], reps.slice(0, 50).map(r => [
+        makeTable(wrap, ['Report ID', 'Format', 'Findings', 'Action'], reps.slice(0, 50).map(r => [
           el('span', { className: 'mono-sm', text: r.report_id || r.id || '-' }),
           r.report_format || r.format || '-',
           r.findings_count !== undefined ? String(r.findings_count) : '—',
-          el('span', { className: 'mono-sm', text: r.report_sha256 ? String(r.report_sha256).slice(0, 16) + '…' : '—' }),
+          el('button', { className: 'btn-ghost', text: 'View', onClick: () => viewArchivedReport(r.report_id || r.id) }),
         ]));
         repBody.appendChild(wrap);
       }
     } catch (err) {
-      connBadge.className = 'badge badge-fail';
-      connBadge.textContent = 'Error';
-      clearEl($('ent-usage-body'));
-      $('ent-usage-body').appendChild(el('div', { className: 'muted', text: 'Account fetch error: ' + err.message }));
+      $('ent-conn-badge').className = 'badge badge-fail';
+      $('ent-conn-badge').textContent = 'Error';
     }
   }
   $('btn-ent-refresh').addEventListener('click', () => { loadPricing(); loadEnterpriseAccount(); });
-  $('btn-ent-inv-dl').addEventListener('click', () => {
-    if (lastInvoice) downloadBlob(JSON.stringify(lastInvoice, null, 2), 'anvarea-invoice.json', 'application/json');
+  $('btn-ent-inv-dl').addEventListener('click', () => { if (lastInvoice) downloadBlob(JSON.stringify(lastInvoice, null, 2), 'anvarea-invoice.json', 'application/json'); });
+
+  $('btn-pay-topup').addEventListener('click', async () => {
+    try {
+      const data = await fetchJson('/api/enterprise/payments/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount_usd: $('pay-topup-usd').value.trim(), currency: $('pay-currency').value }) });
+      $('pay-topup-out').textContent = 'Checkout created: ' + JSON.stringify(data.checkout || data);
+    } catch (err) { $('pay-topup-out').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-pay-scan-co').addEventListener('click', async () => {
+    try {
+      const data = await fetchJson('/api/enterprise/payments/scan-checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation: $('pay-scan-op').value, max_files: parseInt($('pay-scan-files').value || '200', 10), max_loc: parseInt($('pay-scan-loc').value || '20000', 10), currency: $('pay-currency').value }) });
+      $('pay-scan-out').textContent = 'Scan checkout: ' + JSON.stringify(data.checkout || data);
+    } catch (err) { $('pay-scan-out').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-ar-save').addEventListener('click', async () => {
+    try {
+      await fetchJson('/api/enterprise/payments/auto-recharge', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: $('ar-enabled').checked, threshold_micro_usd: parseInt($('ar-thresh').value || '0', 10), recharge_micro_usd: parseInt($('ar-amt').value || '0', 10), max_monthly_micro_usd: parseInt($('ar-cap').value || '0', 10) }) });
+      $('ar-status').textContent = 'Saved.';
+    } catch (err) { $('ar-status').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-ar-trigger').addEventListener('click', async () => {
+    try { const d = await fetchJson('/api/enterprise/payments/auto-recharge/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); $('ar-status').textContent = JSON.stringify(d.result || d); }
+    catch (err) { $('ar-status').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-ref-send').addEventListener('click', async () => {
+    try { const d = await fetchJson('/api/enterprise/payments/refund', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payment_id: $('ref-pid').value.trim(), reason: $('ref-reason').value.trim() || 'GUI request' }) }); $('ref-status').textContent = JSON.stringify(d.refund || d); loadEnterpriseAccount(); }
+    catch (err) { $('ref-status').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-ms-run').addEventListener('click', async () => {
+    const btn = $('btn-ms-run'); btn.disabled = true; $('ms-status').textContent = 'Authorizing & running metered scan...';
+    try {
+      const d = await fetchJson('/api/enterprise/metered-scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: $('ms-path').value.trim(), operation: $('ms-op').value }) });
+      $('ms-out').style.display = 'block'; $('ms-out').textContent = JSON.stringify({ permit_id: d.permit_id, watermark_id: d.watermark_id, receipt: d.receipt }, null, 2);
+      $('ms-status').textContent = 'Metered scan complete — signed receipt received.';
+      loadEnterpriseAccount();
+    } catch (err) { $('ms-status').textContent = 'Error: ' + err.message; }
+    finally { btn.disabled = false; }
   });
 
+  // Anti-RE & Integrity (Linux + Windows signals)
   async function loadIntegrityStatus() {
-    const badge = $('int-overall-badge');
-    badge.className = 'badge badge-muted';
-    badge.textContent = 'Inspecting...';
+    const badge = $('int-overall-badge'); badge.className = 'badge badge-muted'; badge.textContent = 'Inspecting...';
     try {
-      const res = await fetch('/api/enterprise/status');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Status failed');
-      const t = data.telemetry || {};
-      const e = data.enterprise || {};
-
+      const data = await fetchJson('/api/enterprise/status');
+      const t = data.telemetry || {}, e = data.enterprise || {};
       const ok = Boolean(t.integrity_ok);
       badge.className = 'badge ' + (ok ? 'badge-ok' : 'badge-fail');
       badge.textContent = ok ? 'Integrity OK' : 'Tamper / Hook Signal';
-
-      $('int-kpi-ok').textContent = ok ? 'PASS' : 'FLAG';
-      $('int-kpi-ok').style.color = ok ? 'var(--ok)' : 'var(--crit)';
-      $('int-kpi-tracer').textContent = String(t.tracer_pid ?? 0);
-      $('int-kpi-tracer').style.color = t.debugger_detected ? 'var(--crit)' : 'var(--ok)';
-      const envCount = Array.isArray(t.suspicious_env_vars) ? t.suspicious_env_vars.length : 0;
-      $('int-kpi-preload').textContent = t.preload_detected ? ('YES (' + envCount + ')') : 'NONE';
-      $('int-kpi-preload').style.color = t.preload_detected ? 'var(--crit)' : 'var(--ok)';
-      $('int-kpi-timing').textContent = t.timing_anomaly ? 'ANOMALY' : 'NORMAL';
-      $('int-kpi-timing').style.color = t.timing_anomaly ? 'var(--med)' : 'var(--ok)';
+      $('int-kpi-ok').textContent = ok ? 'PASS' : 'FLAG'; $('int-kpi-ok').style.color = ok ? 'var(--ok)' : 'var(--crit)';
+      const dbg = Boolean(t.debugger_detected || t.hardware_bp_detected || t.software_bp_detected);
+      $('int-kpi-tracer').textContent = dbg ? 'DETECTED' : 'CLEAN'; $('int-kpi-tracer').style.color = dbg ? 'var(--crit)' : 'var(--ok)';
+      const mods = (t.suspicious_env_vars || []).length + (t.maps_anomalies || []).length + (t.suspicious_modules || []).length;
+      $('int-kpi-preload').textContent = mods ? ('YES (' + mods + ')') : 'NONE'; $('int-kpi-preload').style.color = mods ? 'var(--crit)' : 'var(--ok)';
+      const clk = Boolean(t.timing_anomaly || t.clock_drift_anomaly);
+      $('int-kpi-timing').textContent = clk ? 'ANOMALY' : 'NORMAL'; $('int-kpi-timing').style.color = clk ? 'var(--med)' : 'var(--ok)';
 
       makeKv($('int-telemetry-kv'), [
-        ['Binary Path', t.binary_path || '—'],
-        ['Binary SHA-256', t.binary_sha256 || '—'],
-        ['Rule Merkle Root', t.rule_merkle_root || '—'],
-        ['Machine Fingerprint', t.machine_fingerprint || '—'],
-        ['Debugger Detected', t.debugger_detected ? 'true' : 'false'],
-        ['Hook Env Vars', envCount ? t.suspicious_env_vars.join(', ') : '(none)'],
-        ['Strict Mode', t.strict_mode ? 'enabled' : 'telemetry-only'],
+        ['Binary Path', t.binary_path],
+        ['Binary Path Source', t.binary_path_source],
+        ['Binary SHA-256', t.binary_sha256],
+        ['Rule Merkle Root', t.rule_merkle_root],
+        ['Machine Fingerprint', t.machine_fingerprint],
+        ['Debugger / TracerPid', String(t.debugger_detected) + ' (' + (t.tracer_pid ?? 0) + ')'],
+        ['HW / SW Breakpoints', String(Boolean(t.hardware_bp_detected)) + ' / ' + String(Boolean(t.software_bp_detected))],
+        ['Dumpable Hardened', String(Boolean(t.dumpable_hardened))],
+        ['Clock Drift Anomaly', String(Boolean(t.clock_drift_anomaly))],
+        ['Suspicious EnvVars', (t.suspicious_env_vars || []).join(', ') || '(none)'],
+        ['Memory Maps Anomalies', (t.maps_anomalies || []).join(', ') || '(none)'],
+        ['Suspicious Modules/DLLs', (t.suspicious_modules || []).join(', ') || '(none)'],
         ['Collected At (UTC)', fmtEpoch(t.collected_at_epoch_s)],
       ]);
+      const fw = $('int-findings'); clearEl(fw);
+      if ((t.findings || []).length) { for (const m of t.findings) fw.appendChild(el('div', { className: 'sample', text: m })); }
+      else fw.appendChild(el('div', { className: 'muted', text: 'No local anti-RE anomalies detected.' }));
 
-      const fWrap = $('int-findings');
-      clearEl(fWrap);
-      if (Array.isArray(t.findings) && t.findings.length) {
-        for (const msg of t.findings) {
-          fWrap.appendChild(el('div', { className: 'sample', text: msg }));
-        }
-      } else {
-        fWrap.appendChild(el('div', { className: 'muted', text: 'No local anti-RE anomalies detected.' }));
-      }
-
-      const apiNode = makeBadge(e.api_key_configured ? 'Configured (redacted)' : 'Not configured', e.api_key_configured ? 'badge-ok' : 'badge-muted');
-      const connNode = makeBadge(e.connected ? 'Connected' : (e.configured ? 'Unreachable' : 'Standalone'), e.connected ? 'badge-ok' : (e.configured ? 'badge-warn' : 'badge-muted'));
       makeKv($('int-license-kv'), [
-        ['Connection State', connNode],
-        ['Server URL', e.server_url || '—'],
-        ['Tenant ID', e.tenant_id || '—'],
-        ['License ID', e.license_id || '—'],
-        ['Pinned Ed25519 Key', e.server_public_key_hex || '—'],
-        ['API Key', apiNode],
-        ['Strict Anti-RE', e.strict_anti_re ? 'true' : 'false'],
+        ['Connection State', makeBadge(e.connected ? 'Connected' : (e.configured ? 'Unreachable' : 'Standalone'), e.connected ? 'badge-ok' : (e.configured ? 'badge-warn' : 'badge-muted'))],
+        ['Server URL', e.server_url], ['Tenant ID', e.tenant_id], ['License ID', e.license_id],
+        ['Pinned Ed25519 Key', e.server_public_key_hex],
+        ['API Key', makeBadge(e.api_key_configured ? 'Configured (redacted)' : 'Not configured', e.api_key_configured ? 'badge-ok' : 'badge-muted')],
       ]);
-      const hWrap = $('int-server-health');
-      clearEl(hWrap);
-      if (e.error) {
-        hWrap.appendChild(el('div', { className: 'sample', text: 'Server status: ' + e.error }));
-      } else if (e.server_health) {
-        hWrap.appendChild(el('pre', { className: 'code-block ent-preview', text: JSON.stringify(e.server_health, null, 2) }));
-      }
+      const hw = $('int-server-health'); clearEl(hw);
+      if (e.error) hw.appendChild(el('div', { className: 'sample', text: 'Server status: ' + e.error }));
+      else if (e.server_health) hw.appendChild(el('pre', { className: 'code-block ent-preview', text: JSON.stringify(e.server_health, null, 2) }));
     } catch (err) {
-      badge.className = 'badge badge-fail';
-      badge.textContent = 'Error';
-      clearEl($('int-findings'));
-      $('int-findings').appendChild(el('div', { className: 'muted', text: 'Telemetry error: ' + err.message }));
+      badge.className = 'badge badge-fail'; badge.textContent = 'Error';
     }
   }
   $('btn-int-refresh').addEventListener('click', loadIntegrityStatus);
 
-  // Compliance Report Generator
+  // Compliance, Diff & Verify
   $('btn-comp-gen').addEventListener('click', async () => {
-    const btn = $('btn-comp-gen');
-    btn.disabled = true;
-    $('comp-status').textContent = 'Running security audit and generating compliance report...';
+    const btn = $('btn-comp-gen'); btn.disabled = true; $('comp-status').textContent = 'Generating compliance report...';
     try {
-      const res = await fetch('/api/enterprise/report', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const ex = $('comp-exclude').value.split(',').map(s => s.trim()).filter(Boolean);
+      const data = await fetchJson('/api/enterprise/report', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          path: $('comp-path').value.trim(),
-          framework: $('comp-fw').value,
-          format: $('comp-fmt').value,
-          min_severity: $('comp-sev').value,
-          organization: $('comp-org').value.trim() || null,
-          watermark_id: $('comp-wm').value.trim() || null,
-          receipt_id: $('comp-rcpt').value.trim() || null,
+          path: $('comp-path').value.trim(), framework: $('comp-fw').value, format: $('comp-fmt').value,
+          min_severity: $('comp-sev').value, organization: $('comp-org').value.trim() || null,
+          watermark_id: $('comp-wm').value.trim() || null, receipt_id: $('comp-rcpt').value.trim() || null,
+          exclude: ex.length ? ex : null, no_git: $('comp-nogit').checked,
           include_remediation: $('comp-rem').checked,
-          max_findings: Math.min(500, Math.max(1, parseInt($('comp-max').value || '50', 10) || 50)),
+          max_findings: Math.min(1000, Math.max(1, parseInt($('comp-max').value || '50', 10) || 50)),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Report generation failed');
-      lastCompReport = data;
-      $('comp-results').style.display = 'block';
-      const kpis = $('comp-kpis');
-      clearEl(kpis);
-      const score = Number(data.score ?? 0);
-      kpis.appendChild(makeKpi('Score / Grade', score + ' (' + (data.grade || '-') + ')', score >= 85 ? 'var(--ok)' : score >= 60 ? 'var(--med)' : 'var(--crit)'));
-      kpis.appendChild(makeKpi('Passing Controls', (data.controls_passing ?? 0) + ' / ' + (data.controls_total ?? 0), 'var(--ok)'));
-      kpis.appendChild(makeKpi('Warning Controls', data.controls_warning ?? 0, 'var(--med)'));
-      kpis.appendChild(makeKpi('Failing Controls', data.controls_failing ?? 0, (data.controls_failing ?? 0) > 0 ? 'var(--crit)' : 'var(--ok)'));
+      lastCompReport = data; $('comp-results').style.display = 'block';
+      const kpis = $('comp-kpis'); clearEl(kpis);
+      kpis.appendChild(makeKpi('Score / Grade', data.score + ' (' + data.grade + ')', data.score >= 85 ? 'var(--ok)' : data.score >= 60 ? 'var(--med)' : 'var(--crit)'));
+      kpis.appendChild(makeKpi('Passing', data.controls_passing + ' / ' + data.controls_total, 'var(--ok)'));
+      kpis.appendChild(makeKpi('Warning', data.controls_warning, 'var(--med)'));
+      kpis.appendChild(makeKpi('Failing', data.controls_failing, data.controls_failing > 0 ? 'var(--crit)' : 'var(--ok)'));
       makeKv($('comp-meta'), [
-        ['Report ID', data.report_id || '—'],
-        ['Framework / Format', (data.framework || '—') + ' / ' + (data.format || '—')],
-        ['SHA-256 Seal', data.sha256_seal || '—'],
-        ['Watermark ID', data.watermark_id || '(none)'],
-        ['Findings Count', String(data.findings_count ?? 0)],
+        ['Report ID', data.report_id], ['Framework / Format', data.framework + ' / ' + data.format],
+        ['SHA-256 Seal', data.sha256_seal], ['Watermark ID', data.watermark_id || '(none)'],
+        ['N/A / Not Tested', (data.controls_not_applicable ?? 0) + ' / ' + (data.controls_not_tested ?? 0)],
         ['Generated At (UTC)', fmtEpoch(data.generated_at_epoch_s)],
       ]);
       $('comp-preview').textContent = data.content || '';
-      $('comp-status').textContent = 'Report generated with SHA-256 seal' + (data.watermark_id ? ' and forensic watermark.' : '.');
-    } catch (err) {
-      $('comp-status').textContent = 'Error: ' + err.message;
-    } finally {
-      btn.disabled = false;
-    }
+      $('comp-status').textContent = 'Report generated cleanly.';
+    } catch (err) { $('comp-status').textContent = 'Error: ' + err.message; }
+    finally { btn.disabled = false; }
   });
-
-  $('btn-comp-dl').addEventListener('click', () => {
-    if (!lastCompReport) return;
-    const ext = lastCompReport.extension || (lastCompReport.format === 'markdown' ? 'md' : (lastCompReport.format || 'txt'));
-    const mime = lastCompReport.mime || 'text/plain; charset=utf-8';
-    const name = 'anvarea-' + (lastCompReport.framework || 'report') + '.' + ext;
-    downloadBlob(lastCompReport.content || '', name, mime);
-  });
+  $('btn-comp-dl').addEventListener('click', () => { if (lastCompReport) downloadBlob(lastCompReport.content || '', 'anvarea-' + lastCompReport.framework + '.' + (lastCompReport.extension || 'txt'), lastCompReport.mime || 'text/plain; charset=utf-8'); });
   $('btn-comp-to-verify').addEventListener('click', () => {
     if (!lastCompReport) return;
-    $('ver-content').value = lastCompReport.content || '';
-    $('ver-sha').value = lastCompReport.sha256_seal || '';
-    $('ver-wm').value = lastCompReport.watermark_id || '';
-    $('ver-status').textContent = 'Loaded generated report into verifier.';
+    $('ver-content').value = lastCompReport.content || ''; $('ver-sha').value = lastCompReport.sha256_seal || '';
+    $('ver-wm').value = lastCompReport.watermark_id || ''; $('ver-rid').value = lastCompReport.report_id || '';
+    $('ver-sig').value = lastCompReport.signature_hex || ''; $('ver-pk').value = lastCompReport.signer_pubkey_hex || '';
+    $('ver-status').textContent = 'Loaded report into verifier.';
   });
-  $('btn-comp-copy-seal').addEventListener('click', async () => {
-    if (!lastCompReport || !lastCompReport.sha256_seal) return;
+  $('btn-comp-copy-seal').addEventListener('click', async () => { if (lastCompReport && lastCompReport.sha256_seal) { try { await navigator.clipboard.writeText(lastCompReport.sha256_seal); $('comp-status').textContent = 'Copied SHA-256 seal.'; } catch { $('comp-status').textContent = 'Copy from table above.'; } } });
+
+  $('btn-diff-run').addEventListener('click', async () => {
+    $('diff-status').textContent = 'Running diff...';
     try {
-      await navigator.clipboard.writeText(lastCompReport.sha256_seal);
-      $('comp-status').textContent = 'Copied SHA-256 seal to clipboard.';
-    } catch {
-      $('comp-status').textContent = 'Copy the SHA-256 seal directly from the metadata table.';
-    }
+      const d = await fetchJson('/api/enterprise/diff', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ baseline_path: $('diff-base').value.trim(), current_path: $('diff-curr').value.trim(), format: $('diff-fmt').value }) });
+      $('diff-preview').style.display = 'block'; $('diff-preview').textContent = d.content || '';
+      $('diff-status').textContent = 'Delta score: ' + d.score + ' (' + d.grade + ') · seal: ' + (d.sha256_seal || '').slice(0, 16) + '…';
+    } catch (err) { $('diff-status').textContent = 'Error: ' + err.message; }
   });
 
-  // Watermark & Seal Verifier
   $('btn-ver-run').addEventListener('click', async () => {
-    const btn = $('btn-ver-run');
-    btn.disabled = true;
-    $('ver-status').textContent = 'Verifying SHA-256 seal & watermark...';
+    $('ver-status').textContent = 'Verifying...';
     try {
-      const res = await fetch('/api/enterprise/verify-report', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      let receiptObj = null;
+      const rcptRaw = $('ver-rcpt').value.trim();
+      if (rcptRaw) receiptObj = JSON.parse(rcptRaw);
+      const data = await fetchJson('/api/enterprise/verify-report', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           content: $('ver-content').value,
           expected_sha256: $('ver-sha').value.trim() || null,
           expected_watermark: $('ver-wm').value.trim() || null,
+          report_id: $('ver-rid').value.trim() || null,
+          signature_hex: $('ver-sig').value.trim() || null,
+          signer_pubkey_hex: $('ver-pk').value.trim() || null,
+          receipt: receiptObj,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Verification failed');
-      const box = $('ver-result');
-      clearEl(box);
+      const box = $('ver-result'); clearEl(box);
       const kv = el('div', { className: 'kv-grid', style: 'margin-top:10px' });
-      const pairs = [];
-      for (const [k, v] of Object.entries(data)) {
-        if (typeof v === 'boolean') {
-          pairs.push([k, makeBadge(v ? 'PASS' : 'FAIL', v ? 'badge-ok' : 'badge-fail')]);
-        } else {
-          pairs.push([k, v === null || v === undefined ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v))]);
-        }
-      }
-      makeKv(kv, pairs);
+      makeKv(kv, Object.entries(data).map(([k, v]) => [k, typeof v === 'boolean' ? makeBadge(v ? 'PASS' : 'FAIL', v ? 'badge-ok' : 'badge-fail') : (typeof v === 'object' && v !== null ? JSON.stringify(v) : v)]));
       box.appendChild(kv);
-      $('ver-status').textContent = 'Verification complete.';
-    } catch (err) {
-      $('ver-status').textContent = 'Error: ' + err.message;
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  // Copy MCP config in enterprise tab
-  $('btn-copy-mcp-ent').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText($('mcp-ent-snippet').textContent);
-      $('copy-msg-ent').textContent = 'Copied to clipboard!';
-    } catch {
-      $('copy-msg-ent').textContent = 'Select and copy the snippet above.';
-    }
+      $('ver-status').textContent = 'Status: ' + (data.verification_status || 'done');
+    } catch (err) { $('ver-status').textContent = 'Error: ' + err.message; }
   });
 
   // Support Bundle
   function renderSupportPreview() {
     if (!lastSupportBundle) return;
-    const pre = $('sb-preview');
-    pre.style.display = 'block';
-    pre.textContent = sbShowJson
-      ? JSON.stringify(lastSupportBundle.bundle, null, 2)
-      : (lastSupportBundle.markdown || '');
+    const pre = $('sb-preview'); pre.style.display = 'block';
+    pre.textContent = sbShowJson ? JSON.stringify(lastSupportBundle.bundle, null, 2) : (lastSupportBundle.markdown || '');
     $('btn-sb-toggle').textContent = sbShowJson ? 'Show Markdown' : 'Show JSON';
   }
   $('btn-sb-gen').addEventListener('click', async () => {
-    const btn = $('btn-sb-gen');
-    btn.disabled = true;
-    $('sb-status').textContent = 'Building sanitized support bundle...';
     try {
-      const res = await fetch('/api/enterprise/support-bundle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notes: $('sb-notes').value.trim() || null }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Support bundle failed');
-      lastSupportBundle = data;
-      sbShowJson = false;
-      $('btn-sb-dl-md').disabled = false;
-      $('btn-sb-dl-json').disabled = false;
-      $('btn-sb-toggle').disabled = false;
-      renderSupportPreview();
-      $('sb-status').textContent = 'Sanitized support bundle ready (secrets redacted).';
-    } catch (err) {
-      $('sb-status').textContent = 'Error: ' + err.message;
-    } finally {
-      btn.disabled = false;
-    }
+      const data = await fetchJson('/api/enterprise/support-bundle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ notes: $('sb-notes').value.trim() || null, redact_paths: $('sb-redact-paths').checked, validate_all_rules: $('sb-val-all').checked }) });
+      lastSupportBundle = data; sbShowJson = false;
+      $('btn-sb-dl-md').disabled = false; $('btn-sb-dl-json').disabled = false; $('btn-sb-toggle').disabled = false;
+      renderSupportPreview(); $('sb-status').textContent = 'Support bundle ready.';
+    } catch (err) { $('sb-status').textContent = 'Error: ' + err.message; }
   });
-  $('btn-sb-toggle').addEventListener('click', () => {
-    sbShowJson = !sbShowJson;
-    renderSupportPreview();
+  $('btn-sb-toggle').addEventListener('click', () => { sbShowJson = !sbShowJson; renderSupportPreview(); });
+  $('btn-sb-dl-md').addEventListener('click', () => { if (lastSupportBundle) downloadBlob(lastSupportBundle.markdown || '', 'anvarea-support-bundle.md', 'text/markdown'); });
+  $('btn-sb-dl-json').addEventListener('click', () => { if (lastSupportBundle) downloadBlob(JSON.stringify(lastSupportBundle.bundle, null, 2), 'anvarea-support-bundle.json', 'application/json'); });
+
+  // Enterprise Admin (in-memory admin key only)
+  function showAdmOut(obj) { $('adm-out').style.display = 'block'; $('adm-out').textContent = JSON.stringify(obj, null, 2); }
+  $('btn-adm-jwks').addEventListener('click', async () => {
+    try { showAdmOut(await fetchJson('/api/enterprise/jwks')); $('adm-status').textContent = 'JWKS loaded.'; }
+    catch (err) { $('adm-status').textContent = 'Error: ' + err.message; }
   });
-  $('btn-sb-dl-md').addEventListener('click', () => {
-    if (lastSupportBundle) downloadBlob(lastSupportBundle.markdown || '', 'anvarea-support-bundle.md', 'text/markdown');
+  $('btn-adm-rotate').addEventListener('click', async () => {
+    try { showAdmOut(await fetchJson('/api/enterprise/admin/keys/rotate', { method: 'POST', headers: adminHeaders({ 'Content-Type': 'application/json' }), body: '{}' })); $('adm-status').textContent = 'Signing key rotated.'; }
+    catch (err) { $('adm-status').textContent = 'Error: ' + err.message; }
   });
-  $('btn-sb-dl-json').addEventListener('click', () => {
-    if (lastSupportBundle) downloadBlob(JSON.stringify(lastSupportBundle.bundle, null, 2), 'anvarea-support-bundle.json', 'application/json');
+  $('btn-adm-backup').addEventListener('click', async () => {
+    try { showAdmOut(await fetchJson('/api/enterprise/admin/backup', { method: 'POST', headers: adminHeaders({ 'Content-Type': 'application/json' }), body: '{}' })); $('adm-status').textContent = 'Backup created.'; }
+    catch (err) { $('adm-status').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-ak-create').addEventListener('click', async () => {
+    try { showAdmOut(await fetchJson('/api/enterprise/api-keys', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ label: $('ak-label').value.trim() || 'gui-key', role: $('ak-role').value }) })); $('adm-status').textContent = 'API key created (save shown key once).'; }
+    catch (err) { $('adm-status').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-ak-list').addEventListener('click', async () => {
+    try {
+      const d = await fetchJson('/api/enterprise/api-keys');
+      const keys = (d.api_keys && (d.api_keys.api_keys || d.api_keys)) || [];
+      const b = $('ak-body'); clearEl(b);
+      if (!Array.isArray(keys) || !keys.length) { b.textContent = 'No API keys listed.'; return; }
+      makeTable(b, ['Key ID', 'Role', 'Action'], keys.map(k => [
+        el('span', { className: 'mono-sm', text: k.key_id || k.id || '—' }), k.role || '—',
+        el('button', { className: 'btn-danger', text: 'Revoke', onClick: async () => { await fetchJson('/api/enterprise/api-keys/' + encodeURIComponent(k.key_id || k.id), { method: 'DELETE' }); $('btn-ak-list').click(); } }),
+      ]));
+    } catch (err) { $('ak-body').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-al-add').addEventListener('click', async () => {
+    try { await fetchJson('/api/enterprise/admin/allowlist', { method: 'POST', headers: adminHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ sha256: $('al-sha').value.trim(), label: $('al-lbl').value.trim() || null }) }); $('adm-status').textContent = 'Added to allowlist.'; $('btn-adm-refresh').click(); }
+    catch (err) { $('adm-status').textContent = 'Error: ' + err.message; }
+  });
+  $('btn-adm-refresh').addEventListener('click', async () => {
+    $('adm-status').textContent = 'Loading admin views...';
+    const hdr = adminHeaders();
+    try {
+      const [al, tn, alerts, ledger] = await Promise.all([
+        fetchJson('/api/enterprise/admin/allowlist', { headers: hdr }),
+        fetchJson('/api/enterprise/admin/tenants', { headers: hdr }),
+        fetchJson('/api/enterprise/admin/alerts', { headers: hdr }),
+        fetchJson('/api/enterprise/admin/ledger', { headers: hdr }),
+      ]);
+      const alEntries = (al.allowlist && (al.allowlist.entries || al.allowlist)) || [];
+      makeTable($('al-body'), ['SHA-256', 'Label', 'Action'], (Array.isArray(alEntries) ? alEntries : []).map(a => [
+        el('span', { className: 'mono-sm', text: String(a.sha256 || '').slice(0, 16) + '…' }), a.label || '—',
+        el('button', { className: 'btn-danger', text: 'Remove', onClick: async () => { await fetchJson('/api/enterprise/admin/allowlist/' + encodeURIComponent(a.sha256), { method: 'DELETE', headers: adminHeaders() }); $('btn-adm-refresh').click(); } }),
+      ]));
+      const tList = (tn.tenants && (tn.tenants.tenants || tn.tenants)) || [];
+      makeTable($('adm-tenants-body'), ['Tenant ID', 'Name', 'Plan', 'Balance', 'Active', 'Action'], (Array.isArray(tList) ? tList : []).map(t => [
+        el('span', { className: 'mono-sm', text: t.tenant_id || '—' }), t.name || '—', t.plan || '—', fmtMicro(t.credits_micro_usd),
+        makeBadge(t.active ? 'active' : 'suspended', t.active ? 'badge-ok' : 'badge-warn'),
+        el('button', { className: 'btn-ghost', text: t.active ? 'Suspend' : 'Resume', onClick: async () => {
+          await fetchJson('/api/enterprise/admin/tenants/' + encodeURIComponent(t.tenant_id) + (t.active ? '/suspend' : '/resume'), { method: 'POST', headers: adminHeaders({ 'Content-Type': 'application/json' }), body: '{}' });
+          $('btn-adm-refresh').click();
+        }}),
+      ]));
+      const alertArr = (alerts.alerts && (alerts.alerts.alerts || alerts.alerts)) || [];
+      $('adm-alerts-body').textContent = '';
+      $('adm-alerts-body').appendChild(el('pre', { className: 'code-block ent-preview', text: JSON.stringify(Array.isArray(alertArr) ? alertArr.slice(-30) : alertArr, null, 2) }));
+      $('adm-ledger-body').textContent = '';
+      $('adm-ledger-body').appendChild(el('pre', { className: 'code-block ent-preview', text: JSON.stringify(ledger.ledger || ledger, null, 2) }));
+      $('adm-status').textContent = 'Admin views updated.';
+    } catch (err) { $('adm-status').textContent = 'Error: ' + err.message; }
   });
 })();
 </script>

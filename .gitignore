@@ -2,4 +2,15 @@
 **/*.rs.bk
 *.ndjson
 *.report.json
+*.baseline.json
+*.sarif
+*.key
+*.pem
+.env
+.env.*
+anvarea-server-data/
+*.exe
+*.pdb
 .DS_Store
+Thumbs.db
+desktop.ini

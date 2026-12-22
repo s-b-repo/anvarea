@@ -157,10 +157,24 @@ pub fn build_rules_checked(options: &BuildOptions) -> io::Result<BuiltRules> {
     Ok(built)
 }
 
+pub fn try_build_rules(options: &BuildOptions) -> io::Result<BuiltRules> {
+    build_rules_checked(options)
+}
+
 pub fn build_rules(options: &BuildOptions) -> BuiltRules {
     match build_rules_checked(options) {
         Ok(b) => b,
-        Err(_) => build_rules_builtin(options),
+        Err(err) => {
+            if let Some(custom_path) = &options.custom_rules_path {
+                eprintln!(
+                    "warning: failed to load custom rules from '{}': {err}; falling back to built-in rules",
+                    custom_path.display()
+                );
+            } else {
+                eprintln!("warning: failed to build rules: {err}; falling back to built-in rules");
+            }
+            build_rules_builtin(options)
+        }
     }
 }
 

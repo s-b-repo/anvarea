@@ -5,6 +5,328 @@ pub const MICRO_USD_PER_USD: u64 = 1_000_000;
 const BPS_DENOM: u128 = 10_000;
 const CATEGORY_SURCHARGE_MICRO_USD: u64 = 5_000;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Currency {
+    #[default]
+    Usd,
+    Eur,
+    Gbp,
+    Cad,
+    Aud,
+    Jpy,
+}
+
+impl Currency {
+    pub const ALL: [Currency; 6] = [
+        Currency::Usd,
+        Currency::Eur,
+        Currency::Gbp,
+        Currency::Cad,
+        Currency::Aud,
+        Currency::Jpy,
+    ];
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "USD" => Some(Self::Usd),
+            "EUR" => Some(Self::Eur),
+            "GBP" => Some(Self::Gbp),
+            "CAD" => Some(Self::Cad),
+            "AUD" => Some(Self::Aud),
+            "JPY" => Some(Self::Jpy),
+            _ => None,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Usd => "USD",
+            Self::Eur => "EUR",
+            Self::Gbp => "GBP",
+            Self::Cad => "CAD",
+            Self::Aud => "AUD",
+            Self::Jpy => "JPY",
+        }
+    }
+
+    pub fn stripe_code(&self) -> &'static str {
+        match self {
+            Self::Usd => "usd",
+            Self::Eur => "eur",
+            Self::Gbp => "gbp",
+            Self::Cad => "cad",
+            Self::Aud => "aud",
+            Self::Jpy => "jpy",
+        }
+    }
+
+    pub fn symbol(&self) -> &'static str {
+        match self {
+            Self::Usd => "$",
+            Self::Eur => "€",
+            Self::Gbp => "£",
+            Self::Cad => "CA$",
+            Self::Aud => "A$",
+            Self::Jpy => "¥",
+        }
+    }
+
+    pub fn minor_unit_decimals(&self) -> u32 {
+        match self {
+            Self::Jpy => 0,
+            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => 2,
+        }
+    }
+
+    /// Number of internal micro-units per 1 payment-gateway minor unit (e.g., 10_000 µUSD = 1 cent).
+    pub fn micro_units_per_minor(&self) -> u64 {
+        match self {
+            Self::Jpy => 1_000_000,
+            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => 10_000,
+        }
+    }
+
+    /// Minimum prepaid wallet top-up in internal micro-units of this currency.
+    pub fn min_topup_micro(&self) -> u64 {
+        match self {
+            Self::Jpy => 500 * MICRO_USD_PER_USD,
+            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => 5 * MICRO_USD_PER_USD,
+        }
+    }
+
+    /// Minimum direct card charge supported by payment processors (e.g., $0.50 USD / ¥50 JPY).
+    /// Sub-cent/sub-minimum operations (such as $0.002 snippet scans) must use a prepaid wallet
+    /// or round up to this minimum for direct checkout.
+    pub fn min_direct_charge_micro(&self) -> u64 {
+        match self {
+            Self::Jpy => 50 * MICRO_USD_PER_USD,
+            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => 500_000,
+        }
+    }
+
+    /// Maximum single top-up allowed by policy to guard against input mistakes ($100,000 eqv.).
+    pub fn max_topup_micro(&self) -> u64 {
+        match self {
+            Self::Jpy => 15_000_000 * MICRO_USD_PER_USD,
+            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => {
+                100_000 * MICRO_USD_PER_USD
+            }
+        }
+    }
+}
+
+impl fmt::Display for Currency {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundingMode {
+    HalfUp,
+    #[default]
+    Ceil,
+    Floor,
+}
+
+/// Converts internal micro-units (1e-6 major unit) into payment-gateway minor units
+/// (e.g. cents for USD, yen for JPY) with explicit integer rounding and no floats.
+/// Returns `(minor_units, rounded_micro_units)`.
+pub fn micro_to_gateway_minor_units(
+    micro: u64,
+    currency: Currency,
+    mode: RoundingMode,
+) -> Result<(u64, u64), String> {
+    let unit = currency.micro_units_per_minor() as u128;
+    let m = micro as u128;
+    let quot = m / unit;
+    let rem = m % unit;
+    let minor_u128 = match mode {
+        RoundingMode::Floor => quot,
+        RoundingMode::Ceil => {
+            if rem == 0 {
+                quot
+            } else {
+                quot.checked_add(1)
+                    .ok_or_else(|| "currency rounding overflow".to_string())?
+            }
+        }
+        RoundingMode::HalfUp => {
+            if rem.saturating_mul(2) >= unit {
+                quot.checked_add(1)
+                    .ok_or_else(|| "currency rounding overflow".to_string())?
+            } else {
+                quot
+            }
+        }
+    };
+    let rounded_micro_u128 = minor_u128
+        .checked_mul(unit)
+        .ok_or_else(|| "currency conversion overflow".to_string())?;
+    let minor = u64::try_from(minor_u128).map_err(|_| "minor unit overflow".to_string())?;
+    let rounded_micro =
+        u64::try_from(rounded_micro_u128).map_err(|_| "rounded micro unit overflow".to_string())?;
+    Ok((minor, rounded_micro))
+}
+
+pub fn gateway_minor_units_to_micro(minor: u64, currency: Currency) -> Result<u64, String> {
+    minor
+        .checked_mul(currency.micro_units_per_minor())
+        .ok_or_else(|| "gateway minor unit conversion overflow".to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaxConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_tax_name")]
+    pub tax_name: String,
+    /// Tax rate in basis points (e.g., 825 = 8.25%, 2000 = 20.00%).
+    #[serde(default)]
+    pub rate_bps: u64,
+    /// If true, `subtotal` already includes tax and tax is extracted.
+    #[serde(default)]
+    pub inclusive: bool,
+    #[serde(default)]
+    pub jurisdiction: String,
+}
+
+fn default_tax_name() -> String {
+    "Tax".to_string()
+}
+
+impl Default for TaxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            tax_name: default_tax_name(),
+            rate_bps: 0,
+            inclusive: false,
+            jurisdiction: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaxBreakdown {
+    pub subtotal_micro: u64,
+    pub tax_micro: u64,
+    pub total_micro: u64,
+    pub tax_rate_bps: u64,
+    pub tax_name: String,
+    pub inclusive: bool,
+    pub jurisdiction: String,
+}
+
+/// Pure integer tax/VAT/GST calculation with zero floating-point arithmetic.
+pub fn calculate_tax(amount_micro: u64, tax: &TaxConfig) -> Result<TaxBreakdown, String> {
+    if tax.rate_bps > 10_000 {
+        return Err("tax rate_bps must be <= 10000 (100%)".to_string());
+    }
+    if !tax.enabled || tax.rate_bps == 0 {
+        return Ok(TaxBreakdown {
+            subtotal_micro: amount_micro,
+            tax_micro: 0,
+            total_micro: amount_micro,
+            tax_rate_bps: 0,
+            tax_name: tax.tax_name.clone(),
+            inclusive: tax.inclusive,
+            jurisdiction: tax.jurisdiction.clone(),
+        });
+    }
+    let amt = amount_micro as u128;
+    let rate = tax.rate_bps as u128;
+    if tax.inclusive {
+        let denom = BPS_DENOM + rate;
+        // Rounded half-up net subtotal = amt * 10000 / (10000 + rate)
+        let num = amt
+            .checked_mul(BPS_DENOM)
+            .ok_or_else(|| "tax calculation overflow".to_string())?;
+        let subtotal = (num + denom / 2) / denom;
+        let tax_amt = amt.saturating_sub(subtotal);
+        Ok(TaxBreakdown {
+            subtotal_micro: u64::try_from(subtotal).map_err(|_| "subtotal overflow".to_string())?,
+            tax_micro: u64::try_from(tax_amt).map_err(|_| "tax overflow".to_string())?,
+            total_micro: amount_micro,
+            tax_rate_bps: tax.rate_bps,
+            tax_name: tax.tax_name.clone(),
+            inclusive: true,
+            jurisdiction: tax.jurisdiction.clone(),
+        })
+    } else {
+        let num = amt
+            .checked_mul(rate)
+            .ok_or_else(|| "tax calculation overflow".to_string())?;
+        let tax_amt = (num + BPS_DENOM / 2) / BPS_DENOM;
+        let total = amt
+            .checked_add(tax_amt)
+            .ok_or_else(|| "tax total overflow".to_string())?;
+        Ok(TaxBreakdown {
+            subtotal_micro: amount_micro,
+            tax_micro: u64::try_from(tax_amt).map_err(|_| "tax overflow".to_string())?,
+            total_micro: u64::try_from(total).map_err(|_| "total overflow".to_string())?,
+            tax_rate_bps: tax.rate_bps,
+            tax_name: tax.tax_name.clone(),
+            inclusive: false,
+            jurisdiction: tax.jurisdiction.clone(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BillingAddress {
+    #[serde(default)]
+    pub legal_name: String,
+    #[serde(default)]
+    pub line1: String,
+    #[serde(default)]
+    pub line2: Option<String>,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub postal_code: String,
+    /// ISO 3166-1 alpha-2 country code (e.g., "US", "DE", "GB").
+    #[serde(default)]
+    pub country: String,
+    #[serde(default)]
+    pub tax_id: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+impl BillingAddress {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.country.is_empty()
+            && (self.country.len() != 2 || !self.country.bytes().all(|b| b.is_ascii_alphabetic()))
+        {
+            return Err("billing country must be a 2-letter ISO 3166-1 code".to_string());
+        }
+        if self.legal_name.len() > 256
+            || self.line1.len() > 256
+            || self.city.len() > 128
+            || self.postal_code.len() > 32
+        {
+            return Err("billing address field exceeds maximum length".to_string());
+        }
+        if let Some(ref tid) = self.tax_id {
+            if tid.len() > 64 {
+                return Err("tax_id exceeds maximum length".to_string());
+            }
+        }
+        if let Some(ref email) = self.email {
+            if email.len() > 254 || (!email.is_empty() && !email.contains('@')) {
+                return Err("invalid billing email".to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanTier {
@@ -77,6 +399,52 @@ impl PlanTier {
             Self::Growth => 2_500,
             Self::Enterprise => 4_000,
         }
+    }
+
+    /// Whether a plan's included-scan allowance covers the given operation.
+    /// Prevents lower-tier included scans from absorbing expensive ComplianceReports.
+    pub fn included_scan_eligible(&self, op: ScanOperation) -> bool {
+        match self {
+            Self::PayAsYouGo => false,
+            Self::Starter => matches!(
+                op,
+                ScanOperation::Snippet | ScanOperation::StandardScan | ScanOperation::McpReport
+            ),
+            Self::Growth => matches!(
+                op,
+                ScanOperation::Snippet
+                    | ScanOperation::StandardScan
+                    | ScanOperation::McpReport
+                    | ScanOperation::SecurityAudit
+            ),
+            Self::Enterprise => true,
+        }
+    }
+
+    /// Max file count covered by one included scan (larger scans are billed metered).
+    pub fn included_scan_max_files(&self) -> usize {
+        match self {
+            Self::PayAsYouGo => 0,
+            Self::Starter => 250,
+            Self::Growth => 1_000,
+            Self::Enterprise => 10_000,
+        }
+    }
+
+    /// Max LOC covered by one included scan (larger scans are billed metered).
+    pub fn included_scan_max_loc(&self) -> usize {
+        match self {
+            Self::PayAsYouGo => 0,
+            Self::Starter => 50_000,
+            Self::Growth => 250_000,
+            Self::Enterprise => 2_500_000,
+        }
+    }
+
+    pub fn included_scan_allowed(&self, op: ScanOperation, files: usize, loc: usize) -> bool {
+        self.included_scan_eligible(op)
+            && files <= self.included_scan_max_files()
+            && loc <= self.included_scan_max_loc()
     }
 }
 
@@ -192,6 +560,9 @@ pub struct PlanSpec {
     pub monthly_base_micro_usd: u64,
     pub monthly_base_display: String,
     pub included_scans: u64,
+    pub included_scan_ops: Vec<String>,
+    pub included_scan_max_files: usize,
+    pub included_scan_max_loc: usize,
     pub discount_bps: u64,
 }
 
@@ -210,7 +581,11 @@ pub struct OperationSpec {
 pub struct PricingCatalog {
     pub version: String,
     pub currency: String,
+    pub supported_currencies: Vec<String>,
     pub micro_usd_per_usd: u64,
+    pub min_topup_micro_usd: u64,
+    pub min_direct_charge_micro_usd: u64,
+    pub sub_cent_policy: String,
     pub category_surcharge_micro_usd: u64,
     pub plans: Vec<PlanSpec>,
     pub operations: Vec<OperationSpec>,
@@ -246,6 +621,13 @@ pub fn pricing_catalog() -> PricingCatalog {
             monthly_base_micro_usd: p.monthly_base_micro_usd(),
             monthly_base_display: format_micro_usd(p.monthly_base_micro_usd()),
             included_scans: p.included_scans(),
+            included_scan_ops: ScanOperation::ALL
+                .iter()
+                .filter(|op| p.included_scan_eligible(**op))
+                .map(|op| op.as_str().to_string())
+                .collect(),
+            included_scan_max_files: p.included_scan_max_files(),
+            included_scan_max_loc: p.included_scan_max_loc(),
             discount_bps: p.discount_bps(),
         })
         .collect();
@@ -264,9 +646,13 @@ pub fn pricing_catalog() -> PricingCatalog {
         .collect();
 
     PricingCatalog {
-        version: "2026-01".to_string(),
+        version: "2026-02".to_string(),
         currency: "USD".to_string(),
+        supported_currencies: Currency::ALL.iter().map(|c| c.code().to_string()).collect(),
         micro_usd_per_usd: MICRO_USD_PER_USD,
+        min_topup_micro_usd: Currency::Usd.min_topup_micro(),
+        min_direct_charge_micro_usd: Currency::Usd.min_direct_charge_micro(),
+        sub_cent_policy: "prepaid_wallet_or_ceil_to_processor_minimum".to_string(),
         category_surcharge_micro_usd: CATEGORY_SURCHARGE_MICRO_USD,
         plans,
         operations,
@@ -291,8 +677,8 @@ pub fn estimate_scan_quote(
     let base_micro = op.base_micro_usd() as u128;
     let files_micro = (file_count as u128).saturating_mul(op.per_file_micro_usd() as u128);
     let loc_micro = (loc_blocks_1k as u128).saturating_mul(op.per_1k_loc_micro_usd() as u128);
-    let cat_surcharge = ((effective_categories - 1) as u128)
-        .saturating_mul(CATEGORY_SURCHARGE_MICRO_USD as u128);
+    let cat_surcharge =
+        ((effective_categories - 1) as u128).saturating_mul(CATEGORY_SURCHARGE_MICRO_USD as u128);
 
     let raw_subtotal = base_micro
         .saturating_add(files_micro)
@@ -330,27 +716,44 @@ pub fn estimate_scan_quote(
     }
 }
 
-/// Formats integer micro-USD strictly without floats (e.g. `1_250_000` -> `"$1.250000"`, `50_000_000` -> `"$50.00"`).
+/// Formats integer micro-USD strictly without floats (e.g. `1_250_000` -> `"$1.25"`, `50_000_000` -> `"$50.00"`, `1_255_001` -> `"$1.255001"`).
 pub fn format_micro_usd(micro: u64) -> String {
-    let dollars = micro / MICRO_USD_PER_USD;
+    format_micro_currency(micro, Currency::Usd)
+}
+
+/// Formats integer micro-units in the specified currency strictly without floats.
+pub fn format_micro_currency(micro: u64, currency: Currency) -> String {
+    let sym = currency.symbol();
+    let major = micro / MICRO_USD_PER_USD;
     let rem = micro % MICRO_USD_PER_USD;
-    if rem == 0 {
-        format!("${dollars}.00")
+    if currency.minor_unit_decimals() == 0 {
+        if rem == 0 {
+            format!("{sym}{major}")
+        } else {
+            format!("{sym}{major}.{rem:06}")
+        }
+    } else if rem == 0 {
+        format!("{sym}{major}.00")
     } else if rem % 10_000 == 0 {
-        format!("${dollars}.{:02}", rem / 10_000)
+        format!("{sym}{major}.{:02}", rem / 10_000)
     } else if rem % 100 == 0 {
-        format!("${dollars}.{:04}", rem / 100)
+        format!("{sym}{major}.{:04}", rem / 100)
     } else {
-        format!("${dollars}.{rem:06}")
+        format!("{sym}{major}.{rem:06}")
     }
 }
 
 /// Formats signed integer micro-USD without floats.
 pub fn format_signed_micro_usd(micro: i64) -> String {
+    format_signed_micro_currency(micro, Currency::Usd)
+}
+
+/// Formats signed integer micro-units in the specified currency without floats.
+pub fn format_signed_micro_currency(micro: i64, currency: Currency) -> String {
     if micro < 0 {
-        format!("-{}", format_micro_usd(micro.unsigned_abs()))
+        format!("-{}", format_micro_currency(micro.unsigned_abs(), currency))
     } else {
-        format_micro_usd(micro as u64)
+        format_micro_currency(micro as u64, currency)
     }
 }
 
@@ -417,14 +820,20 @@ mod tests {
 
     #[test]
     fn test_plan_and_operation_parsing() {
-        assert_eq!(PlanTier::from_str("pay_as_you_go"), Some(PlanTier::PayAsYouGo));
+        assert_eq!(
+            PlanTier::from_str("pay_as_you_go"),
+            Some(PlanTier::PayAsYouGo)
+        );
         assert_eq!(PlanTier::from_str("PAYG"), Some(PlanTier::PayAsYouGo));
         assert_eq!(PlanTier::from_str("starter"), Some(PlanTier::Starter));
         assert_eq!(PlanTier::from_str("Growth"), Some(PlanTier::Growth));
         assert_eq!(PlanTier::from_str("enterprise"), Some(PlanTier::Enterprise));
         assert_eq!(PlanTier::from_str("invalid"), None);
 
-        assert_eq!(ScanOperation::from_str("snippet"), Some(ScanOperation::Snippet));
+        assert_eq!(
+            ScanOperation::from_str("snippet"),
+            Some(ScanOperation::Snippet)
+        );
         assert_eq!(
             ScanOperation::from_str("standard-scan"),
             Some(ScanOperation::StandardScan)
@@ -437,15 +846,22 @@ mod tests {
             ScanOperation::from_str("compliance_report"),
             Some(ScanOperation::ComplianceReport)
         );
-        assert_eq!(ScanOperation::from_str("mcp_report"), Some(ScanOperation::McpReport));
+        assert_eq!(
+            ScanOperation::from_str("mcp_report"),
+            Some(ScanOperation::McpReport)
+        );
         assert_eq!(ScanOperation::from_str("unknown"), None);
     }
 
     #[test]
     fn test_exact_integer_quote_math() {
-        // StandardScan, PayAsYouGo, 10 files, 2500 LOC (3 blocks), 1 category:
-        // base 25_000 + files 15_000 + loc 15_000 + cat 0 = 55_000, mult 1.0x, disc 0%
-        let q = estimate_scan_quote(PlanTier::PayAsYouGo, ScanOperation::StandardScan, 10, 2_500, 1);
+        let q = estimate_scan_quote(
+            PlanTier::PayAsYouGo,
+            ScanOperation::StandardScan,
+            10,
+            2_500,
+            1,
+        );
         assert_eq!(q.loc_blocks_1k, 3);
         assert_eq!(q.raw_subtotal_micro_usd, 55_000);
         assert_eq!(q.multiplied_micro_usd, 55_000);
@@ -453,11 +869,6 @@ mod tests {
         assert_eq!(q.total_micro_usd, 55_000);
         assert_eq!(q.total_display, "$0.0550");
 
-        // SecurityAudit, Growth (25% off), 10 files, 1000 LOC (1 block), 3 categories:
-        // base 100_000 + files 30_000 + loc 10_000 + cat 10_000 = 150_000
-        // mult 1.5x = 225_000
-        // discount 25% = 56_250
-        // total = 168_750
         let q2 = estimate_scan_quote(PlanTier::Growth, ScanOperation::SecurityAudit, 10, 1_000, 3);
         assert_eq!(q2.raw_subtotal_micro_usd, 150_000);
         assert_eq!(q2.multiplied_micro_usd, 225_000);
@@ -465,11 +876,9 @@ mod tests {
         assert_eq!(q2.total_micro_usd, 168_750);
         assert_eq!(q2.total_display, "$0.168750");
 
-        // Zero LOC yields 0 blocks, 0 categories clamped to 1
         let q3 = estimate_scan_quote(PlanTier::Enterprise, ScanOperation::Snippet, 0, 0, 0);
         assert_eq!(q3.loc_blocks_1k, 0);
         assert_eq!(q3.category_count, 1);
-        // base 2_000, 40% discount = 800, total = 1_200
         assert_eq!(q3.total_micro_usd, 1_200);
     }
 
@@ -493,6 +902,8 @@ mod tests {
         assert_eq!(format_micro_usd(1_255_000), "$1.2550");
         assert_eq!(format_micro_usd(1_255_001), "$1.255001");
         assert_eq!(format_signed_micro_usd(-150_000), "-$0.15");
+        assert_eq!(format_micro_currency(500_000_000, Currency::Jpy), "¥500");
+        assert_eq!(format_micro_currency(12_340_000, Currency::Eur), "€12.34");
 
         assert_eq!(parse_usd_to_micro_usd("50").unwrap(), 50_000_000);
         assert_eq!(parse_usd_to_micro_usd("$12.5").unwrap(), 12_500_000);
@@ -504,11 +915,104 @@ mod tests {
     }
 
     #[test]
+    fn test_currency_rounding_and_tax() {
+        let (cents_ceil, rounded_ceil) =
+            micro_to_gateway_minor_units(2_500, Currency::Usd, RoundingMode::Ceil).unwrap();
+        assert_eq!(cents_ceil, 1);
+        assert_eq!(rounded_ceil, 10_000);
+
+        let (cents_floor, _) =
+            micro_to_gateway_minor_units(19_999, Currency::Usd, RoundingMode::Floor).unwrap();
+        assert_eq!(cents_floor, 1);
+
+        let (cents_half, _) =
+            micro_to_gateway_minor_units(15_000, Currency::Usd, RoundingMode::HalfUp).unwrap();
+        assert_eq!(cents_half, 2);
+
+        let (yen, _) =
+            micro_to_gateway_minor_units(1_500_000, Currency::Jpy, RoundingMode::Ceil).unwrap();
+        assert_eq!(yen, 2);
+        assert_eq!(
+            gateway_minor_units_to_micro(250, Currency::Usd).unwrap(),
+            2_500_000
+        );
+
+        let tax = TaxConfig {
+            enabled: true,
+            tax_name: "VAT".to_string(),
+            rate_bps: 2_000,
+            inclusive: false,
+            jurisdiction: "DE".to_string(),
+        };
+        let bd = calculate_tax(10_000_000, &tax).unwrap();
+        assert_eq!(bd.subtotal_micro, 10_000_000);
+        assert_eq!(bd.tax_micro, 2_000_000);
+        assert_eq!(bd.total_micro, 12_000_000);
+
+        let inc_tax = TaxConfig {
+            enabled: true,
+            tax_name: "VAT".to_string(),
+            rate_bps: 2_000,
+            inclusive: true,
+            jurisdiction: "DE".to_string(),
+        };
+        let bd_inc = calculate_tax(12_000_000, &inc_tax).unwrap();
+        assert_eq!(bd_inc.subtotal_micro, 10_000_000);
+        assert_eq!(bd_inc.tax_micro, 2_000_000);
+        assert_eq!(bd_inc.total_micro, 12_000_000);
+
+        assert!(calculate_tax(
+            1_000,
+            &TaxConfig {
+                rate_bps: 10_001,
+                enabled: true,
+                ..Default::default()
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_included_scan_eligibility_caps() {
+        assert!(!PlanTier::PayAsYouGo.included_scan_allowed(ScanOperation::Snippet, 1, 10));
+        assert!(PlanTier::Starter.included_scan_allowed(ScanOperation::StandardScan, 100, 10_000));
+        assert!(!PlanTier::Starter.included_scan_allowed(ScanOperation::ComplianceReport, 1, 10));
+        assert!(!PlanTier::Starter.included_scan_allowed(ScanOperation::StandardScan, 300, 10_000));
+        assert!(PlanTier::Growth.included_scan_allowed(ScanOperation::SecurityAudit, 500, 100_000));
+        assert!(!PlanTier::Growth.included_scan_allowed(
+            ScanOperation::ComplianceReport,
+            10,
+            1_000
+        ));
+        assert!(PlanTier::Enterprise.included_scan_allowed(
+            ScanOperation::ComplianceReport,
+            1000,
+            500_000
+        ));
+    }
+
+    #[test]
+    fn test_billing_address_validation() {
+        let ok = BillingAddress {
+            country: "US".to_string(),
+            email: Some("billing@acme.example".to_string()),
+            ..Default::default()
+        };
+        assert!(ok.validate().is_ok());
+        let bad = BillingAddress {
+            country: "USA".to_string(),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
     fn test_catalog_contains_all_tiers_and_ops() {
         let cat = pricing_catalog();
         assert_eq!(cat.currency, "USD");
         assert_eq!(cat.micro_usd_per_usd, 1_000_000);
         assert_eq!(cat.plans.len(), 4);
         assert_eq!(cat.operations.len(), 5);
+        assert!(cat.supported_currencies.contains(&"EUR".to_string()));
     }
 }

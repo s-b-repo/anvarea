@@ -8,21 +8,31 @@ pub mod mcp;
 pub mod mcp_reports;
 pub mod model;
 pub mod output;
+pub mod platform;
 pub mod rules;
 pub mod security_audit;
 
 pub use anti_re::{
-    collect_telemetry, compute_rule_merkle_root, current_binary_sha256, deobfuscate_xor,
-    derive_watermark_id, embed_watermark, enforce_anti_re, extract_watermark, machine_fingerprint,
-    now_epoch_s, open_rule_pack, reassemble_secret_shards, seal_rule_pack, split_secret_shards,
-    verify_watermark, AntiReTelemetry, ClockGuard, EncryptedRulePack,
+    collect_telemetry, compute_rule_merkle_root, compute_rule_merkle_root_from_rules,
+    current_binary_sha256, current_binary_sha256_checked, deobfuscate_xor, deobfuscate_xor_secret,
+    derive_watermark_id, derive_watermark_id_keyed, embed_watermark, embed_watermark_checked,
+    enforce_anti_re, extract_watermark, harden_process_dumpable, machine_fingerprint, now_epoch_s,
+    open_rule_pack, open_rule_pack_v2, reassemble_secret_shards, seal_rule_pack, seal_rule_pack_v2,
+    sign_binary_manifest, split_secret_shards, split_secret_shards_secret, try_now_epoch_s,
+    verify_binary_manifest, verify_watermark, AntiReTelemetry, BinaryManifest, ClockGuard,
+    EncryptedRulePack,
 };
 pub use crypto::{
-    chacha20_poly1305_decrypt, chacha20_poly1305_encrypt, ct_eq, ed25519_generate_keypair,
-    ed25519_keypair_from_seed, ed25519_verify, hex_decode, hex_encode, hkdf_sha256, hmac_sha256,
-    random_bytes, random_hex, sha256, sha256_hex, CryptoError, Ed25519Keypair, SecretBytes,
+    chacha20_poly1305_decrypt, chacha20_poly1305_decrypt_secret, chacha20_poly1305_encrypt, ct_eq,
+    ct_eq_hashed, ed25519_generate_keypair, ed25519_keypair_from_seed, ed25519_verify, hex_decode,
+    hex_encode, hkdf_sha256, hmac_sha256, random_bytes, random_hex, random_secret, sha256,
+    sha256_hex, try_chacha20_poly1305_encrypt, try_hkdf_sha256, CryptoError, Ed25519Keypair,
+    SecretBytes,
 };
-pub use engine::{filter_scan_report, AuditEngine, ValidationSummary};
+pub use engine::{
+    apply_baseline, build_baseline, filter_scan_report, sample_fingerprint, AuditEngine,
+    BaselineEntry, BaselineFile, ValidationSummary,
+};
 pub use enterprise::{
     admin_add_allowlist, admin_add_credits, admin_create_tenant, admin_get_ledger,
     admin_list_alerts, admin_revoke_license, estimate_scan_quote, format_micro_usd,

@@ -1,4 +1,8 @@
-use crate::lang::{classify_file, compute_comment_flags, discover_files, strip_trailing_comment};
+use crate::crypto::sha256_hex;
+use crate::lang::{
+    classify_file, compute_comment_flags_and_code, discover_files, match_rust_raw_string_start,
+    normalize_rel_path, strip_trailing_comment,
+};
 use crate::model::{
     Category, CategoryStats, IndexKind, LangGroup, LineScope, MatchSample, Rule, ScanConfig,
     ScanMeta, ScanReport, Severity, Tier, TriggeredRule,
@@ -7,9 +11,10 @@ use aho_corasick::AhoCorasick;
 use memchr::memmem;
 use regex::bytes::{Regex, RegexBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 struct SubstrIndex {
@@ -17,16 +22,33 @@ struct SubstrIndex {
     buckets: Vec<Vec<usize>>,
 }
 
+struct LruNode {
+    rule_idx: usize,
+    regex: Regex,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// Strictly bounded O(1) LRU cache for compiled linear-time regexes (zero `unsafe`).
 struct RegexCache {
     limit: usize,
-    map: FxHashMap<usize, Regex>,
+    map: FxHashMap<usize, usize>,
+    nodes: Vec<LruNode>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
 }
 
 impl RegexCache {
     fn new(limit: usize) -> Self {
+        let cap = limit.max(64);
         Self {
-            limit: limit.max(64),
+            limit: cap,
             map: FxHashMap::default(),
+            nodes: Vec::with_capacity(cap.min(256)),
+            free: Vec::new(),
+            head: None,
+            tail: None,
         }
     }
 
@@ -39,15 +61,90 @@ impl RegexCache {
             .build()
     }
 
-    fn get_or_compile(&mut self, rule_idx: usize, rule: &Rule) -> Option<&Regex> {
-        if !self.map.contains_key(&rule_idx) {
-            if self.map.len() >= self.limit {
-                self.map.clear();
-            }
-            let compiled = Self::compile_rule(rule).ok()?;
-            self.map.insert(rule_idx, compiled);
+    fn detach(&mut self, slot: usize) {
+        let prev = self.nodes[slot].prev;
+        let next = self.nodes[slot].next;
+        if let Some(p) = prev {
+            self.nodes[p].next = next;
+        } else if self.head == Some(slot) {
+            self.head = next;
         }
-        self.map.get(&rule_idx)
+        if let Some(n) = next {
+            self.nodes[n].prev = prev;
+        } else if self.tail == Some(slot) {
+            self.tail = prev;
+        }
+        self.nodes[slot].prev = None;
+        self.nodes[slot].next = None;
+    }
+
+    fn push_front(&mut self, slot: usize) {
+        self.nodes[slot].prev = None;
+        self.nodes[slot].next = self.head;
+        if let Some(h) = self.head {
+            self.nodes[h].prev = Some(slot);
+        } else {
+            self.tail = Some(slot);
+        }
+        self.head = Some(slot);
+    }
+
+    fn get_or_compile(&mut self, rule_idx: usize, rule: &Rule) -> Option<&Regex> {
+        if let Some(&slot) = self.map.get(&rule_idx) {
+            if self.head != Some(slot) {
+                self.detach(slot);
+                self.push_front(slot);
+            }
+            return Some(&self.nodes[slot].regex);
+        }
+
+        let compiled = Self::compile_rule(rule).ok()?;
+        let slot = if self.map.len() >= self.limit {
+            if let Some(evict_slot) = self.tail {
+                let evicted_key = self.nodes[evict_slot].rule_idx;
+                self.detach(evict_slot);
+                self.map.remove(&evicted_key);
+                self.nodes[evict_slot].rule_idx = rule_idx;
+                self.nodes[evict_slot].regex = compiled;
+                evict_slot
+            } else {
+                let s = self.nodes.len();
+                self.nodes.push(LruNode {
+                    rule_idx,
+                    regex: compiled,
+                    prev: None,
+                    next: None,
+                });
+                s
+            }
+        } else if let Some(reuse) = self.free.pop() {
+            self.nodes[reuse].rule_idx = rule_idx;
+            self.nodes[reuse].regex = compiled;
+            reuse
+        } else {
+            let s = self.nodes.len();
+            self.nodes.push(LruNode {
+                rule_idx,
+                regex: compiled,
+                prev: None,
+                next: None,
+            });
+            s
+        };
+
+        self.push_front(slot);
+        self.map.insert(rule_idx, slot);
+        Some(&self.nodes[slot].regex)
+    }
+
+    #[cfg(test)]
+    fn contains(&self, rule_idx: usize) -> bool {
+        self.map.contains_key(&rule_idx)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
     }
 }
 
@@ -59,6 +156,29 @@ struct PendingYamlLoad {
     snippet: String,
 }
 
+#[derive(Default)]
+struct InlineSuppression {
+    all_non_security: bool,
+    rule_ids: FxHashSet<String>,
+}
+
+impl InlineSuppression {
+    fn suppresses(&self, rule_id: &str, category: Category) -> bool {
+        if self.all_non_security && category != Category::SecuritySecrets {
+            return true;
+        }
+        self.rule_ids.contains(&rule_id.to_ascii_uppercase())
+    }
+}
+
+struct PreparedFileLines<'a> {
+    raw_lines: Vec<&'a str>,
+    lower_lines: Vec<&'a str>,
+    comment_flags: Vec<bool>,
+    code_lines: Vec<String>,
+    inline_sups: FxHashMap<usize, InlineSuppression>,
+}
+
 struct ScanState {
     cache: RegexCache,
     candidate_rules: Vec<usize>,
@@ -67,6 +187,7 @@ struct ScanState {
     rule_samples: FxHashMap<usize, Vec<MatchSample>>,
     candidate_rule_checks: usize,
     regex_executions: usize,
+    suppressed_inline_count: usize,
     safe_yaml_loaders: FxHashSet<String>,
     unsafe_yaml_loaders: FxHashSet<String>,
     pending_yaml_loads: Vec<PendingYamlLoad>,
@@ -82,6 +203,7 @@ impl ScanState {
             rule_samples: FxHashMap::default(),
             candidate_rule_checks: 0,
             regex_executions: 0,
+            suppressed_inline_count: 0,
             safe_yaml_loaders: FxHashSet::default(),
             unsafe_yaml_loaders: FxHashSet::default(),
             pending_yaml_loads: Vec::new(),
@@ -117,6 +239,83 @@ pub struct ValidationSummary {
     pub invalid: usize,
     pub errors: Vec<String>,
     pub elapsed_ms: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineEntry {
+    pub rule_id: String,
+    pub file: String,
+    pub snippet_sha256: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BaselineFile {
+    pub version: u32,
+    pub entries: Vec<BaselineEntry>,
+}
+
+pub fn sample_fingerprint(snippet: &str) -> String {
+    sha256_hex(snippet.trim().as_bytes())
+}
+
+pub fn build_baseline(report: &ScanReport) -> BaselineFile {
+    let mut entries = Vec::new();
+    for rule in &report.triggered_rules {
+        for sample in &rule.samples {
+            entries.push(BaselineEntry {
+                rule_id: rule.id.to_ascii_uppercase(),
+                file: normalize_rel_path(&sample.file),
+                snippet_sha256: sample_fingerprint(&sample.snippet),
+            });
+        }
+    }
+    BaselineFile {
+        version: 1,
+        entries,
+    }
+}
+
+/// Removes findings matching `(rule_id, normalized_path, snippet_sha256)` in `baseline`
+/// and keeps report summary counters synchronized. Returns the number of suppressed samples.
+pub fn apply_baseline(report: &mut ScanReport, baseline: &BaselineFile) -> usize {
+    if baseline.entries.is_empty() {
+        return 0;
+    }
+    let known: FxHashSet<(String, String, String)> = baseline
+        .entries
+        .iter()
+        .map(|e| {
+            (
+                e.rule_id.to_ascii_uppercase(),
+                normalize_rel_path(&e.file),
+                e.snippet_sha256.to_ascii_lowercase(),
+            )
+        })
+        .collect();
+
+    let mut suppressed = 0usize;
+    for rule in &mut report.triggered_rules {
+        let rid = rule.id.to_ascii_uppercase();
+        let before = rule.samples.len();
+        rule.samples.retain(|sample| {
+            let key = (
+                rid.clone(),
+                normalize_rel_path(&sample.file),
+                sample_fingerprint(&sample.snippet),
+            );
+            !known.contains(&key)
+        });
+        let removed = before.saturating_sub(rule.samples.len());
+        if removed > 0 {
+            suppressed += removed;
+            rule.count = rule.count.saturating_sub(removed);
+        }
+    }
+    if suppressed > 0 {
+        report.triggered_rules.retain(|r| r.count > 0);
+        recompute_report_totals(report);
+    }
+    suppressed
 }
 
 pub struct AuditEngine {
@@ -179,7 +378,9 @@ impl AuditEngine {
 
     pub fn find_rule(&self, id: &str) -> Option<&Rule> {
         let upper = id.to_ascii_uppercase();
-        self.rules.iter().find(|r| r.id.eq_ignore_ascii_case(&upper))
+        self.rules
+            .iter()
+            .find(|r| r.id.eq_ignore_ascii_case(&upper))
     }
 
     pub fn search_rules(
@@ -193,9 +394,9 @@ impl AuditEngine {
         let q = query.to_ascii_lowercase();
         self.rules
             .iter()
-            .filter(|r| category.is_none_or(|c| r.category == c))
-            .filter(|r| lang.is_none_or(|l| r.lang_group == l))
-            .filter(|r| tier.is_none_or(|t| r.tier == t))
+            .filter(|r| category.map_or(true, |c| r.category == c))
+            .filter(|r| lang.map_or(true, |l| r.lang_group == l))
+            .filter(|r| tier.map_or(true, |t| r.tier == t))
             .filter(|r| {
                 q.is_empty()
                     || r.id.to_ascii_lowercase().contains(&q)
@@ -237,8 +438,8 @@ impl AuditEngine {
         config: &ScanConfig,
     ) -> Vec<TriggeredRule> {
         let mut state = ScanState::new(self.rules.len(), config.regex_cache_limit);
-        let _matched_count = self.scan_buffer(virtual_path, content, config, &mut state);
-        let _ = state.finalize_pending_yaml_loads(config.max_samples_per_rule);
+        let _matches = self.scan_buffer(virtual_path, content, config, &mut state);
+        let _finalized = state.finalize_pending_yaml_loads(config.max_samples_per_rule);
 
         let mut triggered = Vec::new();
         for (idx, &count) in state.rule_hit_counts.iter().enumerate() {
@@ -281,7 +482,11 @@ impl AuditEngine {
         let lower_content = content.to_lowercase();
         let lower_bytes = lower_content.as_bytes();
         if primary_lang == LangGroup::Python && memmem::find(lower_bytes, b"loader").is_some() {
-            record_python_yaml_loaders(content, &mut state.safe_yaml_loaders, &mut state.unsafe_yaml_loaders);
+            record_python_yaml_loaders(
+                content,
+                &mut state.safe_yaml_loaders,
+                &mut state.unsafe_yaml_loaders,
+            );
         }
         let word_tokens = extract_word_tokens(&lower_content);
 
@@ -296,10 +501,12 @@ impl AuditEngine {
             }
             if let Some(sub_idx) = self.substr_index.get(&lg) {
                 state.seen_sub_pats.clear();
-                for m in sub_idx.ac.find_iter(lower_bytes) {
+                for m in sub_idx.ac.find_overlapping_iter(lower_bytes) {
                     let pid = m.pattern().as_usize();
                     if state.seen_sub_pats.insert(pid) {
-                        state.candidate_rules.extend_from_slice(&sub_idx.buckets[pid]);
+                        state
+                            .candidate_rules
+                            .extend_from_slice(&sub_idx.buckets[pid]);
                     }
                 }
             }
@@ -311,7 +518,7 @@ impl AuditEngine {
 
         // Memoize file-level `must_contain` lookups so shared literals are scanned once per file.
         let mut must_contain_memo: FxHashMap<&str, bool> = FxHashMap::default();
-        let mut file_lines_opt: Option<(Vec<&str>, Vec<&str>, Vec<bool>)> = None;
+        let mut file_lines_opt: Option<PreparedFileLines<'_>> = None;
         let mut rust_test_flags_opt: Option<Vec<bool>> = None;
         let mut file_matches = 0usize;
 
@@ -333,12 +540,27 @@ impl AuditEngine {
                 }
             }
 
-            let (file_lines, file_lower_lines, comment_flags) = file_lines_opt.get_or_insert_with(|| {
+            let prepared = file_lines_opt.get_or_insert_with(|| {
                 let raw_lines: Vec<&str> = content.lines().collect();
-                let low_lines: Vec<&str> = lower_content.lines().collect();
-                let flags = compute_comment_flags(&raw_lines, primary_lang);
-                (raw_lines, low_lines, flags)
+                let lower_lines: Vec<&str> = lower_content.lines().collect();
+                let (comment_flags, stripped) =
+                    compute_comment_flags_and_code(&raw_lines, primary_lang);
+                let code_lines: Vec<String> =
+                    stripped.into_iter().map(|c| c.into_owned()).collect();
+                let inline_sups = parse_inline_suppressions(&raw_lines);
+                PreparedFileLines {
+                    raw_lines,
+                    lower_lines,
+                    comment_flags,
+                    code_lines,
+                    inline_sups,
+                }
             });
+            let file_lines = &prepared.raw_lines;
+            let file_lower_lines = &prepared.lower_lines;
+            let comment_flags = &prepared.comment_flags;
+            let code_lines = &prepared.code_lines;
+            let inline_sups = &prepared.inline_sups;
 
             let Some(re) = state.cache.get_or_compile(rule_idx, rule) else {
                 continue;
@@ -368,7 +590,7 @@ impl AuditEngine {
                     continue;
                 }
                 let target_line = if rule.scope == LineScope::CodeOnly {
-                    strip_trailing_comment(line, primary_lang)
+                    code_lines[line_idx].as_str()
                 } else {
                     line
                 };
@@ -397,9 +619,7 @@ impl AuditEngine {
                 }
 
                 if re.is_match(target_line.as_bytes()) {
-                    if rule.id == "PERF-CORE-027"
-                        && python_call_has_timeout(file_lines, line_idx)
-                    {
+                    if rule.id == "PERF-CORE-027" && python_call_has_timeout(file_lines, line_idx) {
                         continue;
                     }
                     if rule.id == "LOG-CORE-026" && !is_python_tuple_assert(target_line) {
@@ -408,6 +628,13 @@ impl AuditEngine {
                     if rule.id == "LOG-CORE-003"
                         && js_loop_only_uses_prev_index(file_lines, line_idx, target_line)
                     {
+                        continue;
+                    }
+                    if inline_sups
+                        .get(&line_idx)
+                        .is_some_and(|s| s.suppresses(&rule.id, rule.category))
+                    {
+                        state.suppressed_inline_count += 1;
                         continue;
                     }
                     if rule.id == "SEC-CORE-026" {
@@ -441,16 +668,43 @@ impl AuditEngine {
 
     pub fn scan_directory(&self, root: &Path, config: &ScanConfig) -> ScanReport {
         let start = Instant::now();
-        let files = discover_files(root, config.use_git_ls_files, &config.exclude_patterns);
+        let is_single_file = root.is_file();
+        let files: Vec<String> = if is_single_file {
+            vec![root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| root.display().to_string())]
+        } else {
+            discover_files(root, config.use_git_ls_files, &config.exclude_patterns)
+        };
+        let canonical_root = if is_single_file {
+            None
+        } else {
+            fs::canonicalize(root)
+                .ok()
+                .map(|p| normalize_canonical_path(&p))
+        };
+
         let mut state = ScanState::new(self.rules.len(), config.regex_cache_limit);
 
         let mut lang_file_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut lang_match_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut scanned_files = 0usize;
         let mut skipped_large_files = 0usize;
+        let mut skipped_binary_files = 0usize;
+        let mut skipped_non_utf8_files = 0usize;
 
         for rel_path in &files {
-            let abs_path = root.join(rel_path);
+            let abs_path = if is_single_file {
+                root.to_path_buf()
+            } else {
+                root.join(rel_path)
+            };
+            if let Some(ref canon_root) = canonical_root {
+                if !is_path_within_canonical_root(canon_root, &abs_path) {
+                    continue;
+                }
+            }
             let Ok(meta) = fs::metadata(&abs_path) else {
                 continue;
             };
@@ -465,11 +719,16 @@ impl AuditEngine {
             let Ok(bytes) = fs::read(&abs_path) else {
                 continue;
             };
-            if memchr::memchr(0, &bytes).is_some() {
-                continue;
-            }
-            let Ok(content) = String::from_utf8(bytes) else {
-                continue;
+            let content = match decode_source_bytes(&bytes) {
+                Ok(text) => text,
+                Err(SkipReason::Binary) => {
+                    skipped_binary_files += 1;
+                    continue;
+                }
+                Err(SkipReason::NonUtf8) => {
+                    skipped_non_utf8_files += 1;
+                    continue;
+                }
             };
 
             let lang_groups = classify_file(rel_path);
@@ -574,6 +833,9 @@ impl AuditEngine {
                 total_rules: self.rules.len(),
                 scanned_files,
                 skipped_large_files,
+                skipped_binary_files,
+                skipped_non_utf8_files,
+                suppressed_inline_count: state.suppressed_inline_count,
                 candidate_rule_checks: state.candidate_rule_checks,
                 regex_executions: state.regex_executions,
                 elapsed_ms: start.elapsed().as_millis(),
@@ -590,23 +852,7 @@ impl AuditEngine {
     }
 }
 
-/// Applies post-scan category and tier filters while keeping all summary counters synchronized.
-pub fn filter_scan_report(
-    report: &mut ScanReport,
-    cat_filter: Option<Category>,
-    tier_filter: crate::model::TierFilter,
-) {
-    if cat_filter.is_none() && tier_filter == crate::model::TierFilter::All {
-        return;
-    }
-    report.triggered_rules.retain(|r| {
-        cat_filter.is_none_or(|c| r.category == c)
-            && match tier_filter {
-                crate::model::TierFilter::All => true,
-                crate::model::TierFilter::Core => r.tier == Tier::Core,
-                crate::model::TierFilter::Expanded => r.tier == Tier::Expanded,
-            }
-    });
+fn recompute_report_totals(report: &mut ScanReport) {
     report.triggered_rules_count = report.triggered_rules.len();
     report.total_matches = report.triggered_rules.iter().map(|r| r.count).sum();
 
@@ -641,6 +887,164 @@ pub fn filter_scan_report(
             }
         }
     }
+}
+
+/// Applies post-scan category and tier filters while keeping all summary counters synchronized.
+pub fn filter_scan_report(
+    report: &mut ScanReport,
+    cat_filter: Option<Category>,
+    tier_filter: crate::model::TierFilter,
+) {
+    if cat_filter.is_none() && tier_filter == crate::model::TierFilter::All {
+        return;
+    }
+    report.triggered_rules.retain(|r| {
+        cat_filter.map_or(true, |c| r.category == c)
+            && match tier_filter {
+                crate::model::TierFilter::All => true,
+                crate::model::TierFilter::Core => r.tier == Tier::Core,
+                crate::model::TierFilter::Expanded => r.tier == Tier::Expanded,
+            }
+    });
+    recompute_report_totals(report);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkipReason {
+    Binary,
+    NonUtf8,
+}
+
+fn decode_source_bytes(bytes: &[u8]) -> Result<String, SkipReason> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return decode_utf16_bytes(rest, false);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return decode_utf16_bytes(rest, true);
+    }
+    if memchr::memchr(0, bytes).is_some() {
+        return Err(SkipReason::Binary);
+    }
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8(slice.to_vec()).map_err(|_| SkipReason::NonUtf8)
+}
+
+fn decode_utf16_bytes(bytes: &[u8], big_endian: bool) -> Result<String, SkipReason> {
+    if bytes.len() % 2 != 0 {
+        return Err(SkipReason::NonUtf8);
+    }
+    let iter = bytes.chunks_exact(2).map(|pair| {
+        if big_endian {
+            u16::from_be_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_le_bytes([pair[0], pair[1]])
+        }
+    });
+    let mut out = String::with_capacity(bytes.len() / 2);
+    for ch in char::decode_utf16(iter) {
+        let c = ch.map_err(|_| SkipReason::NonUtf8)?;
+        if c == '\0' {
+            return Err(SkipReason::Binary);
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
+fn strip_windows_verbatim_prefix(path_str: &str) -> String {
+    if let Some(rest) = path_str.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path_str.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path_str.to_string()
+    }
+}
+
+fn normalize_canonical_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let stripped = strip_windows_verbatim_prefix(&raw);
+    PathBuf::from(stripped)
+}
+
+fn is_path_within_canonical_root(canon_root: &Path, candidate: &Path) -> bool {
+    let Ok(canon_candidate) = fs::canonicalize(candidate) else {
+        return false;
+    };
+    let norm_cand = normalize_canonical_path(&canon_candidate);
+    if cfg!(windows) {
+        let r = canon_root
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let c = norm_cand
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let r_trim = r.trim_end_matches('/');
+        c == r_trim || c.starts_with(&format!("{r_trim}/"))
+    } else {
+        norm_cand.starts_with(canon_root)
+    }
+}
+
+fn parse_inline_suppressions(lines: &[&str]) -> FxHashMap<usize, InlineSuppression> {
+    let mut map: FxHashMap<usize, InlineSuppression> = FxHashMap::default();
+    for (idx, line) in lines.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("anvarea-ignore") {
+            continue;
+        }
+        for (marker, target_idx) in [
+            ("anvarea-ignore-next-line:", idx + 1),
+            ("anvarea-ignore:", idx),
+        ] {
+            if let Some(pos) = lower.find(marker) {
+                if target_idx >= lines.len() {
+                    continue;
+                }
+                let raw_tail = &line[pos + marker.len()..];
+                let cleaned = raw_tail
+                    .split("*/")
+                    .next()
+                    .unwrap_or(raw_tail)
+                    .split("-->")
+                    .next()
+                    .unwrap_or(raw_tail)
+                    .split(" -- ")
+                    .next()
+                    .unwrap_or(raw_tail)
+                    .split('#')
+                    .next()
+                    .unwrap_or(raw_tail)
+                    .trim();
+                let entry = map.entry(target_idx).or_default();
+                for token in cleaned.split([',', ' ', '\t']) {
+                    let id = token.trim();
+                    if id.is_empty() {
+                        continue;
+                    }
+                    if id.eq_ignore_ascii_case("all") {
+                        entry.all_non_security = true;
+                        break;
+                    }
+                    if id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        entry.rule_ids.insert(id.to_ascii_uppercase());
+                    } else {
+                        break;
+                    }
+                }
+                // Do not let `anvarea-ignore-next-line:` also trigger `anvarea-ignore:`.
+                if marker == "anvarea-ignore-next-line:" {
+                    break;
+                }
+            }
+        }
+    }
+    map
 }
 
 fn extract_word_tokens(lower: &str) -> FxHashSet<&str> {
@@ -694,7 +1098,10 @@ fn record_python_yaml_loaders(
             let short = base.trim().rsplit('.').next().unwrap_or("");
             if matches!(short, "SafeLoader" | "CSafeLoader") {
                 is_safe = true;
-            } else if matches!(short, "Loader" | "BaseLoader" | "FullLoader" | "UnsafeLoader") {
+            } else if matches!(
+                short,
+                "Loader" | "BaseLoader" | "FullLoader" | "UnsafeLoader"
+            ) {
                 is_unsafe = true;
             }
         }
@@ -721,6 +1128,28 @@ fn extract_yaml_loader_name(code_line: &str) -> Option<String> {
     }
 }
 
+fn contains_timeout_kwarg(slice: &str) -> bool {
+    let bytes = slice.as_bytes();
+    let needle = b"timeout";
+    let mut start = 0usize;
+    while let Some(rel) = memmem::find(&bytes[start..], needle) {
+        let pos = start + rel;
+        let valid_before =
+            pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
+        if valid_before {
+            let mut j = pos + needle.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'=') && bytes.get(j + 1) != Some(&b'=') {
+                return true;
+            }
+        }
+        start = pos + needle.len();
+    }
+    false
+}
+
 fn python_call_has_timeout(lines: &[&str], start_idx: usize) -> bool {
     let start_line = strip_trailing_comment(lines[start_idx], LangGroup::Python);
     let Some(req_pos) = start_line.find("requests.") else {
@@ -739,7 +1168,7 @@ fn python_call_has_timeout(lines: &[&str], start_idx: usize) -> bool {
         } else {
             code
         };
-        if slice.contains("timeout=") {
+        if contains_timeout_kwarg(slice) {
             return true;
         }
         for b in slice.bytes() {
@@ -849,37 +1278,80 @@ fn js_loop_only_uses_prev_index(lines: &[&str], start_idx: usize, code_line: &st
     saw_prev
 }
 
+fn is_rust_test_attr(trimmed: &str) -> bool {
+    if trimmed.starts_with("#[cfg(test)]")
+        || trimmed == "#[test]"
+        || trimmed.starts_with("#[tokio::test")
+        || trimmed.starts_with("#[async_std::test")
+        || trimmed.starts_with("#[rstest")
+    {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("#[cfg(all(") {
+        if let Some(close) = rest.find("))") {
+            let inner = &rest[..close];
+            return inner.split(',').any(|part| part.trim() == "test");
+        }
+    }
+    false
+}
+
 fn compute_rust_test_flags(lines: &[&str]) -> Vec<bool> {
     let mut flags = vec![false; lines.len()];
     let mut pending_test_attr = false;
     let mut in_test_depth: Option<i32> = None;
     let mut brace_depth: i32 = 0;
+    let mut block_comment_depth: usize = 0;
+    let mut raw_hashes: Option<usize> = None;
+    let mut in_str = false;
+    let mut escaped = false;
 
     for (idx, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
         let in_test_now = in_test_depth.is_some();
-        if trimmed.starts_with("#[cfg(test)]")
-            || trimmed == "#[test]"
-            || trimmed.starts_with("#[tokio::test")
-            || trimmed.starts_with("#[async_std::test")
-        {
-            pending_test_attr = true;
-            flags[idx] = true;
-            continue;
-        }
-        if pending_test_attr && (trimmed.is_empty() || trimmed.starts_with("#[") || trimmed.starts_with("//")) {
-            flags[idx] = true;
-            continue;
+
+        if block_comment_depth == 0 && raw_hashes.is_none() && !in_str {
+            if is_rust_test_attr(trimmed) {
+                pending_test_attr = true;
+                flags[idx] = true;
+                continue;
+            }
+            if pending_test_attr
+                && (trimmed.is_empty() || trimmed.starts_with("#[") || trimmed.starts_with("//"))
+            {
+                flags[idx] = true;
+                continue;
+            }
         }
 
-        let code = strip_trailing_comment(raw, LangGroup::Rust);
         let mut opens = 0i32;
         let mut closes = 0i32;
-        let mut in_str = false;
-        let mut escaped = false;
-        let bytes = code.as_bytes();
-        let mut i = 0;
+        let bytes = raw.as_bytes();
+        let mut i = 0usize;
         while i < bytes.len() {
+            if let Some(hashes) = raw_hashes {
+                if bytes[i] == b'"' && (0..hashes).all(|k| bytes.get(i + 1 + k) == Some(&b'#')) {
+                    raw_hashes = None;
+                    i += 1 + hashes;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if block_comment_depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    block_comment_depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    block_comment_depth -= 1;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
             let b = bytes[i];
             if in_str {
                 if escaped {
@@ -892,11 +1364,30 @@ fn compute_rust_test_flags(lines: &[&str]) -> Vec<bool> {
                 i += 1;
                 continue;
             }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                break;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_comment_depth = 1;
+                i += 2;
+                continue;
+            }
+            if let Some((hashes, after_quote)) = match_rust_raw_string_start(bytes, i) {
+                raw_hashes = Some(hashes);
+                i = after_quote;
+                continue;
+            }
             if b == b'"' {
                 in_str = true;
-            } else if b == b'\'' && bytes.get(i + 2) == Some(&b'\'') {
-                i += 3;
-                continue;
+            } else if b == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\\') && bytes.get(i + 3) == Some(&b'\'') {
+                    i += 4;
+                    continue;
+                }
+                if bytes.get(i + 2) == Some(&b'\'') {
+                    i += 3;
+                    continue;
+                }
             } else if b == b'{' {
                 opens += 1;
             } else if b == b'}' {
@@ -910,7 +1401,7 @@ fn compute_rust_test_flags(lines: &[&str]) -> Vec<bool> {
             if opens > 0 {
                 in_test_depth = Some(brace_depth);
                 pending_test_attr = false;
-            } else if trimmed.ends_with(';') {
+            } else if trimmed.ends_with(';') && raw_hashes.is_none() && block_comment_depth == 0 {
                 pending_test_attr = false;
             }
         } else if in_test_now {
@@ -932,21 +1423,30 @@ fn truncate_utf8(s: &str, max_chars: usize) -> String {
 }
 
 fn read_peak_rss_mb() -> Option<usize> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("VmHWM:") {
-            let kb: usize = rest.split_whitespace().next()?.parse().ok()?;
-            return Some(kb / 1024);
-        }
-    }
-    None
+    crate::platform::read_peak_rss_mb().map(|mb| mb.max(0.0) as usize)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::{parse_git_ls_files_z, parse_ignore_content};
     use crate::model::{TierFilter, TARGET_PER_CATEGORY};
     use crate::rules::{build_rules, BuildOptions};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn make_temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "anvarea_engine_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
 
     #[test]
     fn builds_and_validates_160k_unique_patterns() {
@@ -1060,7 +1560,7 @@ mod tests {
 
         let py_req_safe = engine.scan_text(
             "req_safe.py",
-            "r = requests.get(\n    url,\n    timeout=5,\n)\n",
+            "r = requests.get(\n    url,\n    timeout = 5,\n)\n",
             &cfg,
         );
         assert!(!py_req_safe.iter().any(|h| h.id == "PERF-CORE-027"));
@@ -1115,8 +1615,279 @@ mod tests {
             &cfg,
         );
         assert_eq!(
-            rs_prod.iter().find(|h| h.id == "LOG-CORE-020").map(|h| h.count),
+            rs_prod
+                .iter()
+                .find(|h| h.id == "LOG-CORE-020")
+                .map(|h| h.count),
             Some(1)
         );
+    }
+
+    #[test]
+    fn bom_backslash_ignore_and_segment_matching() {
+        let parsed = parse_ignore_content(
+            "\u{FEFF}out\r\nbuild\\\r\nsrc\\gen\\\r\n# comment\r\n**/generated/**\r\n",
+        );
+        assert_eq!(parsed, vec!["out", "build/", "src/gen/", "**/generated/**"]);
+
+        let dir = make_temp_dir("ignore_seg");
+        fs::create_dir_all(dir.join("src")).expect("mkdir src");
+        fs::create_dir_all(dir.join("out")).expect("mkdir out");
+        fs::create_dir_all(dir.join("foo/generated/sub")).expect("mkdir gen");
+        fs::write(
+            dir.join(".anvareaignore"),
+            "\u{FEFF}out\r\nsrc\\gen\\\r\n**/generated/**\r\n",
+        )
+        .expect("write ignore");
+        fs::write(dir.join("src/output.rs"), "fn a() {}\n").expect("write output.rs");
+        fs::write(dir.join("src/rebuild.rs"), "fn b() {}\n").expect("write rebuild.rs");
+        fs::write(dir.join("out/skip.rs"), "fn c() {}\n").expect("write skip.rs");
+        fs::write(dir.join("foo/generated/sub/x.rs"), "fn d() {}\n").expect("write x.rs");
+
+        let files = discover_files(&dir, false, &["build".to_string()]);
+        assert!(files.contains(&"src/output.rs".to_string()));
+        assert!(files.contains(&"src/rebuild.rs".to_string()));
+        assert!(!files.contains(&"out/skip.rs".to_string()));
+        assert!(!files.contains(&"foo/generated/sub/x.rs".to_string()));
+
+        // Backslash path classification for Windows-formatted paths.
+        let langs = classify_file(r"apps\web\src\locales\en.json");
+        assert!(langs.contains(&LangGroup::I18n));
+        assert!(classify_file("schema.prisma").contains(&LangGroup::Config));
+        assert!(classify_file("svc.proto").contains(&LangGroup::Config));
+        assert!(classify_file("nb.ipynb").contains(&LangGroup::Python));
+        assert!(classify_file("terraform.tfstate").contains(&LangGroup::Iac));
+        assert!(classify_file("view.jinja2").contains(&LangGroup::Markup));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_git_ls_files_z_with_spaces_and_unicode() {
+        let raw = b"src/main.rs\0docs/my file.md\0i18n/caf\xc3\xa9.json\0vendor/dep.js\0";
+        let entries = parse_git_ls_files_z(raw);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[1], "docs/my file.md");
+        assert_eq!(entries[2], "i18n/café.json");
+    }
+
+    #[test]
+    fn scans_single_file_and_decodes_utf16_and_counts_skips() {
+        let built = build_rules(&BuildOptions {
+            category: None,
+            tier: TierFilter::Core,
+            custom_rules_path: None,
+        });
+        let engine = AuditEngine::new(built.rules);
+        let cfg = ScanConfig {
+            use_git_ls_files: false,
+            ..Default::default()
+        };
+
+        let dir = make_temp_dir("single_utf16");
+        let rs_file = dir.join("one.rs");
+        fs::write(&rs_file, "pub fn f() -> i32 { Some(1).unwrap() }\n").expect("write one.rs");
+
+        // Single-file scan must scan 1 file (not 0).
+        let single_rep = engine.scan_directory(&rs_file, &cfg);
+        assert_eq!(single_rep.meta.scanned_files, 1);
+        assert!(single_rep
+            .triggered_rules
+            .iter()
+            .any(|r| r.id == "LOG-CORE-020"));
+
+        // UTF-16LE file with BOM should decode cleanly and match rules.
+        let src = "pub fn g() -> i32 { Some(2).unwrap() }\r\n";
+        let mut utf16_le = vec![0xFFu8, 0xFE];
+        for cu in src.encode_utf16() {
+            utf16_le.extend_from_slice(&cu.to_le_bytes());
+        }
+        fs::write(dir.join("win_le.rs"), &utf16_le).expect("write utf16le");
+
+        // UTF-16BE file with BOM should decode cleanly.
+        let mut utf16_be = vec![0xFEu8, 0xFF];
+        for cu in src.encode_utf16() {
+            utf16_be.extend_from_slice(&cu.to_be_bytes());
+        }
+        fs::write(dir.join("win_be.rs"), &utf16_be).expect("write utf16be");
+
+        // Binary and invalid UTF-8 files must be counted.
+        fs::write(dir.join("blob.dat"), b"abc\x00def").expect("write binary");
+        fs::write(dir.join("bad.rs"), [0xFFu8, 0x80, 0x81]).expect("write bad utf8");
+
+        let dir_rep = engine.scan_directory(&dir, &cfg);
+        assert_eq!(dir_rep.meta.scanned_files, 3);
+        assert_eq!(dir_rep.meta.skipped_binary_files, 1);
+        assert_eq!(dir_rep.meta.skipped_non_utf8_files, 1);
+        assert_eq!(
+            dir_rep
+                .triggered_rules
+                .iter()
+                .find(|r| r.id == "LOG-CORE-020")
+                .map(|r| r.count),
+            Some(3)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_escaping_root() {
+        let root = make_temp_dir("sym_root");
+        let outside = make_temp_dir("sym_out");
+        let secret_file = outside.join("secret.rs");
+        fs::write(&secret_file, "fn leak() { Some(1).unwrap(); }\n").expect("write secret");
+        fs::write(root.join("ok.rs"), "fn ok() {}\n").expect("write ok");
+        let link_path = root.join("escape.rs");
+        std::os::unix::fs::symlink(&secret_file, &link_path).expect("create symlink");
+
+        let canon_root = normalize_canonical_path(&fs::canonicalize(&root).expect("canon root"));
+        assert!(!is_path_within_canonical_root(&canon_root, &link_path));
+        assert!(is_path_within_canonical_root(
+            &canon_root,
+            &root.join("ok.rs")
+        ));
+
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\repo\src\main.rs"),
+            r"C:\repo\src\main.rs"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\file.rs"),
+            r"\\server\share\file.rs"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn inline_suppressions_and_baseline_filtering() {
+        let built = build_rules(&BuildOptions {
+            category: None,
+            tier: TierFilter::Core,
+            custom_rules_path: None,
+        });
+        let engine = AuditEngine::new(built.rules);
+        let dir = make_temp_dir("sup_base");
+        let code = "\
+// anvarea-ignore-next-line: LOG-CORE-020
+pub fn a() -> i32 { Some(1).unwrap() }
+pub fn b() -> i32 { Some(2).unwrap() } // anvarea-ignore: LOG-CORE-020
+pub fn c() -> i32 { Some(3).unwrap() }
+// anvarea-ignore: all
+let bad = reqwest::Client::builder().danger_accept_invalid_certs(true);
+";
+        fs::write(dir.join("main.rs"), code).expect("write main.rs");
+
+        let cfg = ScanConfig {
+            use_git_ls_files: false,
+            ..Default::default()
+        };
+        let mut rep = engine.scan_directory(&dir, &cfg);
+        assert_eq!(
+            rep.triggered_rules
+                .iter()
+                .find(|r| r.id == "LOG-CORE-020")
+                .map(|r| r.count),
+            Some(1)
+        );
+        // `anvarea-ignore: all` must NOT suppress SecuritySecrets!
+        assert!(rep.triggered_rules.iter().any(|r| r.id == "SEC-CORE-030"));
+        assert!(rep.meta.suppressed_inline_count >= 2);
+
+        // Baseline removes matched findings and synchronizes counters.
+        let baseline = build_baseline(&rep);
+        let removed = apply_baseline(&mut rep, &baseline);
+        assert!(removed >= 2);
+        assert_eq!(rep.total_matches, 0);
+        assert_eq!(rep.triggered_rules_count, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lru_regex_cache_evicts_least_recently_used() {
+        let built = build_rules(&BuildOptions {
+            category: None,
+            tier: TierFilter::Core,
+            custom_rules_path: None,
+        });
+        let mut cache = RegexCache::new(64);
+        for (idx, rule) in built.rules.iter().enumerate().take(64) {
+            assert!(cache.get_or_compile(idx, rule).is_some());
+        }
+        assert_eq!(cache.len(), 64);
+        // Touch rule 0 so rule 1 becomes LRU.
+        assert!(cache.get_or_compile(0, &built.rules[0]).is_some());
+        // Insert rule 64 -> must evict rule 1, keeping rule 0!
+        assert!(cache.get_or_compile(64, &built.rules[64]).is_some());
+        assert_eq!(cache.len(), 64);
+        assert!(cache.contains(0));
+        assert!(!cache.contains(1));
+        assert!(cache.contains(64));
+    }
+
+    #[test]
+    fn comment_stripping_handles_inline_raw_strings_docstrings_and_templates() {
+        // Inline /* ... */ comment stripped while trailing code kept.
+        let (flags, stripped) = compute_comment_flags_and_code(
+            &[
+                "const x = /* as any */ 1;",
+                "/* only comment */",
+                "const s = `a ${x /* as any */} b`;",
+            ],
+            LangGroup::Ts,
+        );
+        assert!(!flags[0]);
+        assert!(!stripped[0].contains("as any"));
+        assert!(flags[1]);
+        assert!(!flags[2]);
+        assert!(!stripped[2].contains("as any"));
+
+        // Rust raw string containing braces inside #[cfg(all(test, ...))] does not desync test flags.
+        let rs_lines = [
+            "#[cfg(all(test, unix))]",
+            "mod tests {",
+            "    fn t() {",
+            "        let s = r#\" } } // not comment \"#;",
+            "        let _x = Some(1).unwrap();",
+            "    }",
+            "}",
+            "pub fn prod() -> i32 { Some(2).unwrap() }",
+        ];
+        let tflags = compute_rust_test_flags(&rs_lines);
+        assert!(tflags[4]);
+        assert!(!tflags[7]);
+
+        // Python triple-quoted docstring marked as comment while assigned string is preserved.
+        let py_flags = compute_comment_flags_and_code(
+            &[
+                "\"\"\"",
+                "eval('docs')",
+                "\"\"\"",
+                "sql = \"\"\"",
+                "DELETE FROM users;",
+                "\"\"\"",
+            ],
+            LangGroup::Python,
+        )
+        .0;
+        assert!(py_flags[1]);
+        assert!(!py_flags[4]);
+
+        // Rust nested block comments with braces inside #[cfg(test)].
+        let nested_rs = [
+            "#[cfg(test)]",
+            "mod t {",
+            "    /* outer /* inner } } */ still comment */",
+            "    fn a() { Some(1).unwrap(); }",
+            "}",
+            "fn b() { Some(2).unwrap(); }",
+        ];
+        let nflags = compute_rust_test_flags(&nested_rs);
+        assert!(nflags[3]);
+        assert!(!nflags[5]);
     }
 }

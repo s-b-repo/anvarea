@@ -1,6 +1,6 @@
-# Anvarea Enterprise Edition — Architecture, Security & Operations Guide
+# Anvarea Enterprise Edition — Architecture, Payments, Security & Operations Guide
 
-Anvarea Enterprise layers cryptographically verified metering, anti-piracy telemetry, compliance reporting, and sanitized diagnostics on top of Anvarea's bounded-memory O(n) static and security audit engine — **with zero new external Rust dependencies** and **source code never leaving the customer host**.
+Anvarea Enterprise layers cryptographically verified metering, Stripe-compatible payments & webhooks, RBAC governance, cross-platform anti-RE telemetry, **11 compliance frameworks**, and sanitized diagnostics on top of Anvarea's bounded-memory O(n) static and security audit engine — **with zero new external Rust dependencies** and **source code never leaving the customer host**.
 
 ---
 
@@ -8,133 +8,117 @@ Anvarea Enterprise layers cryptographically verified metering, anti-piracy telem
 
 ```mermaid
 flowchart LR
-    subgraph ClientHost["Customer Host (Source Code Never Leaves Host)"]
+    subgraph ClientHost["Customer Host — Linux & Windows (Source Never Leaves Host)"]
         CLI["anvarea CLI / GUI / MCP"]
         Engine["Bounded-Memory O(n) Audit Engine"]
         AntiRE["Anti-RE Telemetry & ClockGuard"]
-        Reports["Compliance Reports & Watermarking"]
+        Reports["11 Compliance Frameworks & Watermarking"]
         CryptoC["Pure-Rust Crypto (Ed25519 / AEAD / SHA-256)"]
+        OSPlat["src/platform.rs (getrandom / BCrypt / ACLs / TLS curl)"]
         CLI --> Engine
         CLI --> AntiRE
         CLI --> Reports
         CLI --> CryptoC
+        CLI --> OSPlat
     end
 
     subgraph Proxy["TLS 1.3 Reverse Proxy (Production)"]
         TLS["Caddy / nginx / Envoy"]
     end
 
-    subgraph EntServer["anvarea server (Billing & Verification Plane)"]
-        API["HTTP/1.1 API + Rate Limiter"]
-        Auth["Key Auth (SHA-256 + ct_eq) & Allowlist"]
-        EdKey["Server Ed25519 Signing Key (0600)"]
-        Store["Atomic LedgerStore (Hash-Chained)"]
-        Metrics["Prometheus /v1/metrics"]
+    subgraph Stripe["Stripe API / Webhook Plane"]
+        PayGW["Checkout / PaymentIntents / Refunds / HMAC Webhooks"]
+    end
+
+    subgraph EntServer["anvarea server (Verification, Billing & Governance Plane)"]
+        API["Strict RFC 9112 HTTP/1.1 + Tiered Rate Limiter"]
+        Auth["API Key Hash Index + RBAC + Binary Allowlist"]
+        Keyring["Multi-kid Ed25519 Keyring (JWKS Rotation)"]
+        Store["Transactional Atomic LedgerStore (Hash-Chained v2)"]
+        Metrics["Auth-Gated Prometheus /v1/metrics"]
         API --> Auth
-        API --> EdKey
+        API --> Keyring
         API --> Store
         API --> Metrics
     end
 
-    CLI <-->|"Challenge / Permit / Receipt (HTTPS via proxy)"| TLS
+    CLI <-->|"Challenge / Permit / Receipt (HTTPS via OS TLS curl --config -)"| TLS
     TLS <-->|"Loopback HTTP/1.1"| API
+    API <-->|"Idempotent HTTPS (Mock in test sandbox)"| PayGW
+    PayGW -->|"POST /v1/webhooks/stripe (raw-body HMAC-SHA256)"| TLS
 ```
 
 ### Core Separation of Planes
 
-| Plane | Component | Responsibility |
+| Plane | Components | Responsibility |
 | --- | --- | --- |
-| **Execution Plane (Local)** | `src/engine.rs`, `src/security_audit.rs`, `src/mcp_reports.rs` | Scans repositories in bounded memory, computes OWASP/CWE posture, generates watermarked compliance reports. Source code stays on disk locally. |
-| **Integrity Plane (Local)** | `src/anti_re.rs`, `src/crypto.rs` | Measures binary SHA-256, `TracerPid`, preload env vars, rule Merkle root, timing jitter, machine fingerprint, `ClockGuard`, and verifies pinned Ed25519 signatures. |
-| **Verification & Billing Plane (Server)** | `src/enterprise/server.rs`, `src/enterprise/store.rs`, `src/enterprise/pricing.rs` | Manages tenants, SHA-256 hashed API keys, device seats, single-use challenges, binary allowlists, integer micro-USD credits, hash-chained ledger, anti-piracy alerts, archived receipts/reports, and Prometheus metrics. |
-| **Operator UI & Agent Plane** | `src/gui.rs`, `src/gui_assets.html`, `src/mcp.rs` | Localhost dark-mode studio (with zero-SSRF enterprise proxies) and read-only MCP stdio server exposing 14 tools, 6 resources, and 7 prompts. |
+| **Execution Plane (Local)** | `src/engine.rs`, `src/lang.rs`, `src/security_audit.rs`, `src/mcp_reports.rs`, `src/output.rs` | Single-file & repo scans, UTF-16LE/BE decode, symlink containment, inline suppressions, baselines, OWASP/CWE posture, SARIF 2.1.0, and 11 compliance frameworks. Source stays local. |
+| **Integrity & OS Plane (Local)** | `src/platform.rs`, `src/anti_re.rs`, `src/crypto.rs` | CSPRNG (`getrandom` / `BCryptGenRandom`), `FileLock`, `0600`/SDDL ACLs, strict cofactorless Ed25519, `zeroize_slice`, real rule Merkle roots, `BinaryManifest`, `EncryptedRulePack` v2, Linux & Windows anti-RE telemetry, and HMAC-authenticated `ClockGuard`. |
+| **Verification & Billing Plane (Server)** | `src/enterprise/{server,store,pricing,payments,client}.rs` | Transactional ledger persistence, multi-`kid` JWKS rotation, RBAC (`Owner`/`Admin`/`Billing`/`Auditor`/`Scanner`), API-key CRUD, Stripe Checkout / PaymentIntents / Refunds / Webhooks, upfront escrow & overage reconciliation, sequential invoices (`INV-YYYY-NNNNNN`) & credit notes (`CN-YYYY-NNNNNN`), backup/restore, and auth-gated `/v1/metrics`. |
+| **Operator UI & Agent Plane** | `src/gui.rs`, `src/gui_assets.html`, `src/mcp.rs` | Non-loopback-authenticated CSP-nonce Web Studio (Payments, Diff/Verify, Admin, Anti-RE tabs) and hardened JSON-RPC 2.0 MCP stdio server (**35 tools**, **6 resources**, **7 prompts**). |
 
 ---
 
-## 2. Two-Phase Ed25519 Server-Client Verification Protocol
-
-Anvarea Enterprise uses a two-phase challenge-response authorization protocol so that scans cannot be replayed, forged offline, or executed on revoked or unapproved binaries.
+## 2. Two-Phase Ed25519 Verification & Escrow Protocol
 
 ```mermaid
 sequenceDiagram
     participant C as "EnterpriseClient (Local)"
-    participant S as "anvarea server (Pinned Ed25519)"
-    participant L as "Hash-Chained LedgerStore"
+    participant S as "anvarea server (Pinned Ed25519 / JWKS)"
+    participant L as "Transactional LedgerStore"
 
     C->>S: "POST /v1/license/activate (fp, binary_sha256)"
-    S->>L: "Verify max_seats & bind seat"
+    S->>L: "Check tenant/license active, max_seats & allowlist"
     S-->>C: "Ed25519-signed License & Seat Confirmation"
 
     C->>S: "POST /v1/auth/challenge"
-    S-->>C: "nonce (single-use) + server_ts + expires_at + server_sig"
-    Note over C: "Verify server_sig against pinned server_public_key_hex"
+    S-->>C: "single-use nonce + server_ts + expires_at + server_sig (kid)"
+    Note over C: "Verify server_sig against pinned keyset / JWKS"
 
-    C->>S: "POST /v1/scan/authorize (nonce, fp, binary_sha256, telemetry, quote params)"
-    S->>L: "Verify API key (ct_eq), license, nonce unused, allowlist, anti-RE"
-    S->>L: "Atomically reserve included scan or prepaid micro-USD credit"
-    S-->>C: "SignedScanPermit (Ed25519) + HKDF-derived wrapped session key"
-    Note over C: "Verify permit sig, fp match, ClockGuard monotonic check, unwrap key"
+    C->>S: "POST /v1/scan/authorize (nonce, fp, binary_sha256, telemetry, optional entitlement_id)"
+    S->>L: "Verify API key (O(1) + ct_eq), revocation, nonce unused, allowlist, anti-RE"
+    S->>L: "Upfront escrow: deduct credits, consume included scan, or lock single-use ScanEntitlement"
+    S-->>C: "SignedScanPermit (Ed25519) + HKDF-wrapped session key"
+    Note over C: "Verify permit sig, fp match, ClockGuard monotonic & server drift check"
 
-    Note over C: "Run local bounded-memory scan (code stays local)"
-
-    C->>S: "POST /v1/scan/complete (permit_id, findings, actual files/LOC, report_sha256)"
-    S->>L: "Mark permit consumed, reconcile final cost, archive report, append chained entry"
-    S-->>C: "SignedScanReceipt (Ed25519)"
-    Note over C: "Verify receipt sig & embed forensic watermark in exported report"
+    alt Cancel before scan starts (within 60s grace)
+        C->>S: "POST /v1/scan/cancel (permit_id)"
+        S->>L: "Refund escrowed credit / included scan / entitlement once (409 on repeat)"
+    else Complete scan (code stays local)
+        C->>S: "POST /v1/scan/complete (permit_id, findings, actual files/LOC, report_sha256)"
+        S->>L: "Re-check revocation/seat/tenant, reconcile final quote vs escrow (refund excess or bill overage)"
+        S-->>C: "SignedScanReceipt (Ed25519) + archived report ID"
+    end
 ```
 
 ### Enforcement Failure Modes
 
 | Condition | HTTP Status | Server Action |
 | --- | --- | --- |
-| Insufficient prepaid credits / exhausted included scans | `402 Payment Required` | Rejects authorization before local metered execution begins |
-| Revoked or expired license | `403 Forbidden` | Rejects authorization and logs a `SecurityAlert` |
+| Insufficient credits / exhausted included scans / outstanding overage | `402 Payment Required` | Rejects authorization (`outstanding_balance` blocks further scans until settled) |
+| Revoked/expired license, revoked seat, or suspended tenant | `403 Forbidden` | Checked on `activate`, `challenge`, `authorize`, AND `complete`; revocation invalidates open permits |
 | Seat cloning overflow (exceeds `max_seats`) | `403 Forbidden` | Rejects activation and logs `seat_limit_exceeded` alert |
-| Replayed or expired single-use challenge nonce | `403 Forbidden` | Rejects authorization and logs a replay `SecurityAlert` |
-| Unapproved binary SHA-256 (`--require-binary-allowlist`) | `403 Forbidden` | Rejects authorization and logs a binary-tamper `SecurityAlert` |
-| Debugger / preload / timing / integrity telemetry flag | `403 Forbidden` | Rejects authorization and logs an anti-RE `SecurityAlert` |
-| Mismatched pinned `server_public_key_hex` | Client error | Client aborts before trusting challenge, permit, or receipt |
-| System clock rolled back > 300 seconds | Client error | `ClockGuard` rejects execution locally |
+| Replayed or expired single-use challenge nonce | `403 Forbidden` | Rejects authorization (capped at 64 live challenges/license, 10k global) |
+| Abandoned uncompleted permit past expiry | — | **Forfeited** (`permit_forfeited`), never auto-refunded (blocks free-scan abuse) |
+| Double cancel or cancel after 60s grace (`PERMIT_CANCEL_GRACE_S=60`) | `409` / `403` | Prevents repeated refunds or post-execution cancellations |
+| Unapproved binary SHA-256 (`--require-binary-allowlist`) | `403 Forbidden` | Rejects authorization and records alert |
+| Debugger / preload / maps / module / BP / drift anomaly | `403 Forbidden` | Rejects authorization and records alert |
+| Unauthenticated `/v1/metrics` (unless `--public-metrics`) | `401 Unauthorized` | Protects operational gauges |
+| Degraded `/health` (`!ledger_integrity_ok`) | `503 Service Unavailable` | Signals load balancers/orchestrators immediately |
+| Tampered or mismatched `livemode` webhook | `400 Bad Request` | Rejects before mutating ledger |
 
 ---
 
-## 3. Anti-RE & Anti-Piracy Threat Model
+## 3. Payment-per-Scan, Wallet Top-Ups & Stripe Webhooks
 
-### What Software-Side Anti-RE Defends Against
-
-- **Casual patching / redistributed cracks:** `/proc/self/exe` SHA-256 measurement paired with server-side `--require-binary-allowlist` blocks modified binaries from obtaining signed permits.
-- **License sharing / seat cloning:** Device binding (`machine_fingerprint`) combined with server-enforced `max_seats` blocks unauthorized third-device activations.
-- **Dynamic hooking & debugging attempts:** Inspects Linux `TracerPid` (`/proc/self/status`), hook environment variables (`LD_PRELOAD`, `LD_AUDIT`, `LD_DEBUG`, `DYLD_INSERT_LIBRARIES`), and timing-jitter anomalies.
-- **Replay & clock-rollback abuse:** Single-use expiring challenge nonces (server-side) and monotonic `ClockGuard` high-water timestamps (client-side, rejecting rollbacks > 300s).
-- **Offline rule-pack extraction:** `EncryptedRulePack` protects NDJSON rule packs with ChaCha20-Poly1305 AEAD (`seal_rule_pack` / `open_rule_pack`) and verifies plaintext SHA-256 into zeroized `SecretBytes`.
-- **Report leakage & attribution:** Forensic watermarks (`derive_watermark_id`, `embed_watermark`, `extract_watermark`, `verify_watermark`) tie leaked Markdown, HTML, JSON, SARIF, CSV, or text reports back to a tenant, license, and device fingerprint without corrupting structured syntax.
-- **Static string scraping:** XOR deobfuscation and checksummed shard splitting/reassembly discourage trivial `strings` inspection.
-- **Billing-ledger tampering:** Append-only hash-chained ledger entries (`prev_hash` → `entry_hash`) allow instant tamper detection via `GET /v1/admin/ledger`.
-
-### Honest Security Boundaries (What Software-Side Anti-RE Cannot Guarantee)
-
-No purely software-based protection running on attacker-controlled hardware can defeat an adversary with full kernel or hardware privileges:
-
-- A modified Linux kernel or hypervisor can spoof `/proc/self/status` (`TracerPid: 0`), `/proc/self/exe`, `/etc/machine-id`, and wall-clock timestamps.
-- A patient reverse engineer with local root access can still observe CPU instructions, memory pages, or static logic executed on their own machine.
-- Timing-jitter checks are heuristic signals and may experience occasional variance under extreme host CPU contention or virtualization; use `--strict-anti-re` deliberately for high-assurance environments.
-
-**Design consequence:** Anvarea treats client-side anti-RE as **defense-in-depth telemetry**, never as the sole trust boundary. Authoritative billing, credit balance, seat enforcement, revocation, nonce consumption, and Ed25519 permit/receipt signing are strictly enforced **server-side**.
-
----
-
-## 4. Per-Scan Pricing Formula & Plans
-
-All money math in `src/enterprise/pricing.rs` uses **unsigned integer micro-USD** (`1 USD = 1_000_000 micro-USD`) with **zero floating-point arithmetic**, eliminating rounding drift.
+All money math in `src/enterprise/pricing.rs` and `src/enterprise/payments.rs` uses **pure integer arithmetic** (`1 USD = 1_000_000 micro-USD`; zero floats).
 
 ### Pricing Formula
-
-For a given `PlanTier`, `ScanOperation`, `file_count`, `loc_estimate`, and `category_count`:
 
 ```text
 effective_cats = max(category_count, 1)
 loc_blocks_1k  = 0 if loc_estimate == 0 else ((loc_estimate - 1) / 1000) + 1
-cat_surcharge  = (effective_cats - 1) * 5_000   # $0.005 per extra category
+cat_surcharge  = (effective_cats - 1) * 5_000     # $0.005 per extra category
 
 raw_subtotal   = op.base_micro_usd
                + file_count * op.per_file_micro_usd
@@ -146,16 +130,16 @@ discount       = multiplied * plan.discount_bps / 10_000
 total          = multiplied - discount
 ```
 
-Query live pricing programmatically via CLI (`anvarea enterprise quote`), server (`GET /v1/pricing`, `POST /v1/quote`), GUI (`GET /api/enterprise/pricing`, `POST /api/enterprise/quote`), or MCP (`estimate_scan_cost`, `anvarea://pricing`).
+Tax/VAT/GST is computed using integer `u128` basis points (`TaxConfig`, inclusive or exclusive). Supported currencies: `USD`, `EUR`, `GBP`, `CAD`, `AUD`, `JPY` (minor-unit conversion with explicit `RoundingMode`, `$5.00` / `¥500` min top-up, `$0.50` / `¥50` min direct-card charge; sub-cent operations like `$0.002` snippets use the prepaid wallet or round up to the processor minimum).
 
-### Plan Tiers
+### Plan Tiers & Included-Scan Caps
 
-| Plan Tier (`id`) | Monthly Base | Included Scans | Discount |
-| --- | --- | --- | --- |
-| `PayAsYouGo` (`pay_as_you_go`) | `$0.00` | `0` | `0%` (`0 bps`) |
-| `Starter` (`starter`) | `$29.00` | `100` | `10%` (`1,000 bps`) |
-| `Growth` (`growth`) | `$149.00` | `750` | `25%` (`2,500 bps`) |
-| `Enterprise` (`enterprise`) | `$999.00` | `10,000` | `40%` (`4,000 bps`) |
+| Plan Tier (`id`) | Monthly Base | Included Scans | Discount | Per-Op Eligibility / Caps |
+| --- | --- | --- | --- | --- |
+| `PayAsYouGo` (`pay_as_you_go`) | `$0.00` | `0` | `0%` | Metered wallet or direct pay-per-scan checkout |
+| `Starter` (`starter`) | `$29.00` | `100` | `10%` | Capped per-scan file/LOC limits via `PlanTier::included_scan_*` |
+| `Growth` (`growth`) | `$149.00` | `750` | `25%` | Expanded caps; overages billed transparently |
+| `Enterprise` (`enterprise`) | `$999.00` | `10,000` | `40%` | Highest caps; custom billing profiles & invoices |
 
 ### Metered Operation Unit Rates
 
@@ -167,214 +151,190 @@ Query live pricing programmatically via CLI (`anvarea enterprise quote`), server
 | `ComplianceReport` (`compliance_report`) | `$0.25` (`250,000 µUSD`) | `4,000 µUSD` | `12,000 µUSD` | `2.00x` (`20,000 bps`) |
 | `McpReport` (`mcp_report`) | `$0.05` (`50,000 µUSD`) | `2,000 µUSD` | `6,000 µUSD` | `1.25x` (`12,500 bps`) |
 
+### Two Supported Purchase Flows
+
+1. **Direct Pay-Per-Scan Checkout (`POST /v1/payments/scan-checkout`)**: Creates a quote-bound checkout session. On webhook settlement (`checkout.session.completed` / `payment_intent.succeeded`), mints a single-use `ScanEntitlement` bound to tenant, operation, max files, max LOC, and categories — redeemable via `POST /v1/scan/authorize`.
+2. **Prepaid Wallet Top-Up + Auto-Recharge (`POST /v1/payments/checkout`, `GET/PUT /v1/payments/auto-recharge`, `POST /v1/payments/auto-recharge/trigger`)**: Credits the tenant wallet on webhook settlement; auto-recharge enforces configured balance threshold, recharge amount, monthly cap, and saved payment method ID.
+
+### Strict Payment State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Settled
+    Pending --> Failed
+    Pending --> Expired
+    Settled --> PartiallyRefunded
+    Settled --> Refunded
+    Settled --> Disputed
+    PartiallyRefunded --> Refunded
+    PartiallyRefunded --> Disputed
+    Disputed --> ChargebackWon
+    Disputed --> ChargebackLost
+```
+
+- **Key-prefix guards (`PaymentMode`)**: `Test` mode requires `sk_test_`; `Live` mode requires `sk_live_` and refuses `MockPaymentProvider`. Webhook secrets must begin with `whsec_`. Secrets are read from env vars (`ANVAREA_STRIPE_SECRET_KEY`, `ANVAREA_STRIPE_WEBHOOK_SECRET`) and never echoed.
+- **Webhook verification (`POST /v1/webhooks/stripe`)**: Reads exact raw body bytes, verifies `Stripe-Signature: t=...,v1=...` using HMAC-SHA256 over `"{t}.{raw_body}"` with constant-time `ct_eq`, supports multiple `v1=` rotation signatures, enforces replay tolerance (`300s` default), checks `livemode` matches configured mode, and deduplicates `event_id` in persisted `webhook_events`.
+- **Idempotency & sequential accounting**: `Idempotency-Key` header prevents duplicate checkouts/refunds/credits. Settled payments mint sequential `INV-YYYY-NNNNNN` invoices; refunds and lost chargebacks mint sequential `CN-YYYY-NNNNNN` credit notes.
+
 ---
 
-## 5. Compliance Frameworks
+## 4. Enterprise Readiness & HTTP API Surface
 
-Generated by `src/mcp_reports.rs` from real `SecurityAuditReport` CWEs, OWASP Top 10 mappings, severities, and repository posture checks.
+- **Strict RFC 9112 parser & transport**: Removes `try_clone()`, resets inherited Windows Winsock nonblocking sockets (`stream.set_nonblocking(false)`), enforces whole-request deadlines, 64 KB total header cap, CRLF-only lines, rejects `TE`+`CL`, duplicate `CL`/`TE`, whitespace before `:`, leading `+`, bare `\n`, invalid method/version, and >32 trailers.
+- **Client `https://` OS TLS transport**: `EnterpriseClient` routes `https://` through trusted system `curl` (`%SystemRoot%\System32\curl.exe` on Windows, absolute Unix paths) using `--config -` on stdin so zero auth headers/bodies appear in process `argv`, enforcing `--proto =https --tlsv1.2 --max-redirs 0` and optional `--cacert`.
+- **RBAC & Auth**: Roles `Owner`, `Admin`, `Billing`, `Auditor`, `Scanner`; persisted `admin_key_hash` preserved across restarts (prints auto-generated key once only); `O(1)` tenant API-key lookup verified with `ct_eq`; actor/IP/`X-Request-Id` attribution in ledger hash-chain v2 (v1 chains still verify).
+- **Rate limits & headers**: Tiered `tenant`/`public`/`admin`/`auth_fail` limiters with cardinality eviction, fail-closed mutex handling, `X-RateLimit-*`/`Retry-After`, opt-in `--trusted-proxy` for `X-Forwarded-For`, security headers (`CSP`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, optional `--hsts`), allowlisted `--cors-origin`, and graceful Ctrl-C/SIGTERM drain.
+- **Transactional durability**: `mutate_and_persist` clones candidate state and commits atomically to disk (`FileLock` via `flock`/`LockFileEx`, Unix `0700`/`0600` + parent-dir `fsync`, Windows SDDL/ACL + rename retry) before swapping in memory. Unauth/429 spikes stay in bounded in-memory telemetry to prevent `fsync` DoS.
 
-| Framework (`id`) | Display Name | Mapped Controls / Scope |
+### Key Routes
+
+- **Public**: `GET /health`, `GET /.well-known/jwks.json`, `GET /v1/pricing`, `POST /v1/quote`, `POST /v1/verify-receipt`, `POST /v1/webhooks/stripe`
+- **Tenant (RBAC)**: `POST /v1/license/activate`, `POST /v1/seats/upgrade`, `POST /v1/seats/:id/revoke`, `POST /v1/auth/challenge`, `POST /v1/scan/{authorize,cancel,complete}`, `GET /v1/usage`, `GET /v1/{invoice,invoices,credit-notes}`, `GET /v1/reports`, `GET /v1/reports/:id`, `POST /v1/payments/{checkout,scan-checkout,auto-recharge/trigger,refund}`, `GET /v1/payments/{history,entitlements,auto-recharge}`, `PUT /v1/payments/auto-recharge`, `POST/GET/DELETE /v1/api-keys*`
+- **Admin (RBAC)**: `GET /v1/metrics` (or `--public-metrics`), `GET/POST/PATCH/DELETE /v1/admin/tenants*` (`suspend`, `resume`, `plan`, `billing-rollover`), `POST /v1/admin/credits`, `POST /v1/admin/licenses/{revoke,renew}`, `GET /v1/admin/seats`, `POST /v1/admin/seats/:id/revoke`, `GET/POST/DELETE /v1/admin/allowlist*`, `GET /v1/admin/ledger` (paginated), `GET /v1/admin/audit-export` (NDJSON), `GET /v1/admin/alerts` (filtered), `POST /v1/admin/{keys,admin-key}/rotate`, `POST/GET/DELETE /v1/admin/api-keys*`, `POST /v1/admin/payments/{dispute,refund}`, `POST /v1/admin/{backup,restore}`
+
+---
+
+## 5. Anti-RE & Cross-Platform Security Summary
+
+- **Linux**: `prctl(PR_SET_DUMPABLE, 0)`, direct `/proc/self/exe` hash, `/proc/self/task/*/status` `TracerPid` (fail-closed parse), `/proc/self/maps` (`rwxp`, `frida-agent`, `libgum`, `/memfd:`, `/tmp/*.so`, deleted `.so`), expanded `HOOK_ENV_VARS` via `var_os()`, release-only x86_64/aarch64 prologue breakpoint checks.
+- **Windows**: `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, `GetModuleFileNameW`, `IsDebuggerPresent`, `CheckRemoteDebuggerPresent`, `NtQueryInformationProcess` (`ProcessDebugPort`/`ObjectHandle`/`Flags`), x86_64 `GetThreadContext` `Dr0..Dr3` hardware breakpoint check, `CreateToolhelp32Snapshot` DLL scan, release-only prologue check.
+- **Cross-platform**: `obf_bytes!`/`obf_str!` compile-time XOR macros, real `compute_rule_merkle_root_from_rules`, Ed25519-signed `BinaryManifest`, `EncryptedRulePack` v2 (32B salt + HKDF subkey + optional Ed25519 signature + decode caps), `derive_watermark_id_keyed`, `ClockGuard` (`v2:<ts>:<hmac>`, `FileLock`, monotonic + server-drift check).
+- **Honest boundaries**: Client-side anti-RE is defense-in-depth telemetry only; local root/admin/kernel/hypervisor adversaries can bypass local checks. Authoritative enforcement always lives server-side. See [SECURITY.md](../SECURITY.md).
+
+---
+
+## 6. Compliance Frameworks (11 Total)
+
+| Framework (`id`) | Display Name | Scope / Controls |
 | --- | --- | --- |
 | `soc2` | SOC 2 Type II | CC6.1, CC6.6, CC6.7, CC7.1, CC7.2, CC8.1 |
 | `iso27001` | ISO/IEC 27001:2022 | A.8.25, A.8.28, A.8.24, A.8.9, A.8.26, A.5.14 |
 | `pci-dss` | PCI-DSS v4.0 | Req 3.5, 4.2, 6.2, 6.3, 6.4, 8.2, 11.3 |
-| `hipaa` | HIPAA Security Rule | §164.312(a)(1), §164.312(a)(2)(iv), §164.312(b), §164.312(c)(1), §164.312(e)(1) |
-| `nist` | NIST SSDF / 800-53 | SA-11, SI-2, SC-12, SC-13, AC-3, AU-6 |
-| `executive` | Executive Risk Scorecard | 0–100 score, letter grade, SLA remediation windows, prioritized executive summary |
+| `hipaa` | HIPAA Security Rule | §164.312(a)(1), (a)(2)(iv), (b), (c)(1), (e)(1) |
+| `nist` | NIST SSDF / 800-53 | SA-11, SI-2, SC-12, SC-13, AC-3, AU-6 + explicit SSDF task IDs |
+| `gdpr` | GDPR | Art. 25, Art. 32, Art. 33 security & breach-prevention controls |
+| `dora` | DORA | EU ICT operational resilience, testing & supply-chain controls |
+| `eu-cra` | EU Cyber Resilience Act | Secure-by-default, vulnerability handling & SBOM/supply-chain controls |
+| `fedramp` | FedRAMP Rev. 5 | High/Moderate baseline security-engineering mappings |
+| `owasp-asvs` | OWASP ASVS v4.0/5.0 | Application verification requirements mapped to CWEs |
+| `executive` | Executive Risk Scorecard | 0–100 score, letter grade, SLA windows & prioritized summary |
 
-### Output Formats & Integrity Controls
-
-- **Formats:** `markdown` (`.md`), `html` (`.html`, self-contained dark-mode executive report with strict HTML escaping), `json` (`.json`), `sarif` (`.sarif`, SARIF 2.1.0 with compliance tags), `csv` (`.csv`, neutralizing formula prefixes `=`, `+`, `-`, `@`).
-- **SHA-256 Seal:** Computed alongside report metadata and verifiable via `anvarea gui` (`POST /api/enterprise/verify-report`) or MCP `verify_report`.
-- **Forensic Watermark:** Embedded cleanly per format without breaking JSON or SARIF parsing.
-
----
-
-## 6. MCP Server Integration Guide
-
-Anvarea's read-only stdio MCP server supports both **newline-delimited JSON-RPC 2.0** and **`Content-Length` framed JSON-RPC 2.0** (stdout carries strictly protocol messages).
-
-### Client Configuration
-
-```json
-{
-  "mcpServers": {
-    "anvarea": {
-      "command": "anvarea",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-### Exposed MCP Tools (14 Total)
-
-#### Core Static & Security Tools (6)
-
-| Tool | Description |
-| --- | --- |
-| `scan_directory` | Scan a local repository/directory with category, tier, severity, and language filters |
-| `scan_snippet` | Audit an in-memory code snippet before writing or committing it |
-| `security_audit` | Run OWASP Top 10 + CWE audit with CI/CD, Docker, manifest, and secret posture checks |
-| `explain_rule` | Inspect a rule's regex pattern, scope, language group, and rationale |
-| `search_rules` | Search built-in rules by keyword, category, language, or tier |
-| `get_stats` | Return rule counts by category, severity, and language group |
-
-#### Enterprise, Compliance & Support Tools (8)
-
-| Tool | Description |
-| --- | --- |
-| `generate_report` | Generate a compliance or executive report (Markdown/HTML/JSON/SARIF/CSV) with optional watermark & SHA-256 seal |
-| `compliance_audit` | Evaluate repository posture against SOC 2, ISO 27001, PCI-DSS, HIPAA, NIST, or Executive controls |
-| `estimate_scan_cost` | Estimate exact integer micro-USD cost for a plan, operation, file count, LOC, and category count |
-| `enterprise_status` | Return local anti-RE telemetry and sanitized enterprise configuration/connection status |
-| `verify_report` | Verify a report's SHA-256 integrity seal and embedded forensic watermark |
-| `support_bundle` | Generate a secret-redacted diagnostic support bundle (JSON or Markdown) |
-| `export_sarif_report` | Export compliance-tagged SARIF 2.1.0 output for GitHub/GitLab code scanning |
-| `list_server_reports` | List archived reports from the configured enterprise server |
-
-### Exposed MCP Resources (6 Total)
-
-| URI | Purpose |
-| --- | --- |
-| `anvarea://stats` | Engine rule statistics |
-| `anvarea://categories` | All 8 audit categories and counts |
-| `anvarea://pricing` | Live micro-USD pricing catalog |
-| `anvarea://compliance-frameworks` | Control catalog for all 6 compliance frameworks |
-| `anvarea://enterprise/status` | Local integrity telemetry and sanitized enterprise connection state |
-| `anvarea://support/guide` | Diagnostics and support bundle workflow reference |
-
-### Exposed MCP Prompts (7 Total)
-
-- **Core (3):** `full-security-audit`, `audit-suppressions`, `pr-review-checklist`
-- **Enterprise (4):** `executive_security_brief`, `compliance_gap_remediation`, `enterprise_onboarding_checklist`, `incident_triage_report`
+- Supports `NOT_APPLICABLE`/`NOT_TESTED` statuses, `ReportAttestation` metadata (commit/branch/scope), `@media print` light-mode PDF CSS in HTML, strict CSV formula neutralization (`=`, `+`, `-`, `@`, `\x0b`, BOM, `|`, multiline), RFC 3986 SARIF 2.1.0 (`security-severity`, `partialFingerprints`, `taxonomies`, `invocations`, `region.snippet.text`, `versionControlProvenance`), SHA-256 seals, forensic watermarks, and **Ed25519 report signing/verification** (empty expectations return `integrity_ok: false` / `"unverified"`).
 
 ---
 
-## 7. Hardened Release Profile Build
+## 7. MCP Server (35 Tools, 6 Resources, 7 Prompts)
 
-For production customer distribution, build with the hardened release profile defined in `Cargo.toml`:
+Hardened stdio JSON-RPC 2.0 server: bounded header/line limits, `Content-Type`-before-`Content-Length` detection, oversized payload draining (up to 64 MiB without desync), invalid UTF-8 `-32700` recovery, id-less notification compliance, batch arrays (cap 64), strict `-32602` validation, SSRF blocking (no untrusted `server_url` overrides), `allowed_roots` / `allowed_config_paths` containment, and secret redaction on all errors.
 
-```bash
-cargo build --profile release-hardened
-```
+| Group | Tools |
+| --- | --- |
+| **Core (6)** | `scan_directory`, `scan_snippet`, `security_audit`, `explain_rule`, `search_rules`, `get_stats` |
+| **Reports, Compliance & Support (14)** | `scan_diff`, `generate_report`, `compliance_audit`, `estimate_scan_cost`, `enterprise_status`, `get_usage`, `get_invoice`, `get_server_report`, `verify_receipt_remote`, `list_compliance_frameworks`, `verify_report`, `support_bundle`, `export_sarif_report`, `list_server_reports` |
+| **Payments, Billing & Governance (15)** | `create_payment_checkout`, `create_scan_checkout`, `get_payment_history`, `list_entitlements`, `list_invoices`, `list_credit_notes`, `get_auto_recharge`, `set_auto_recharge`, `request_refund`, `fetch_jwks`, `list_api_keys`, `manage_api_key`, `list_seats`, `manage_seat`, `cancel_scan` |
 
-Profile settings:
-
-- `inherits = "release"`
-- `opt-level = 3`
-- `lto = "fat"` (cross-crate link-time optimization)
-- `codegen-units = 1` (single compilation unit)
-- `panic = "abort"` (smaller surface, removes unwinding tables)
-- `strip = "symbols"` (strips symbol tables from the shipped binary)
-
-Measure and allowlist the resulting artifact before rollout:
-
-```bash
-./target/release-hardened/anvarea integrity --json
-```
+- **Resources (6)**: `anvarea://stats`, `anvarea://categories`, `anvarea://pricing`, `anvarea://compliance-frameworks`, `anvarea://enterprise/status`, `anvarea://support/guide`
+- **Prompts (7)**: `full-security-audit`, `audit-suppressions`, `pr-review-checklist`, `executive_security_brief`, `compliance_gap_remediation`, `enterprise_onboarding_checklist`, `incident_triage_report`
 
 ---
 
-## 8. Operational Runbook
+## 8. Hardened Build Profile
 
-### 8.1 Start the Enterprise Server
+```sh
+# Linux / macOS native
+cargo build --profile release-hardened --locked
 
-Bind to loopback behind a TLS 1.3 reverse proxy in production:
+# Windows cross-compile from Linux (MinGW)
+cargo build --profile release-hardened --target x86_64-pc-windows-gnu --locked
+```
+
+`[profile.release-hardened]` sets `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `debug = "none"`, and `overflow-checks = true`. `.cargo/config.toml` adds target linker/compiler hardening: Linux `pic` + `relro,now,noexecstack,separate-code,text`; Windows MSVC `CFG` + `/NXCOMPAT` + `/DYNAMICBASE` + `/HIGHENTROPYVA` + `/CETCOMPAT`; Windows GNU `--nxcompat` + `--dynamicbase` + `--high-entropy-va`.
+
+---
+
+## 9. Operational Runbooks (Bash & PowerShell)
+
+### 9.1 Start Enterprise Server
 
 ```bash
+# Linux / macOS (terminate TLS 1.3 at Caddy/nginx/Envoy in front of 127.0.0.1:8890)
+export ANVAREA_STRIPE_SECRET_KEY="sk_live_..."        # omit for explicit Mock sandbox mode
+export ANVAREA_STRIPE_WEBHOOK_SECRET="whsec_..."
 anvarea server \
   --bind 127.0.0.1:8890 \
   --data-dir /var/lib/anvarea-server \
-  --admin-key "$ANVAREA_ADMIN_KEY" \
   --strict-anti-re \
-  --require-binary-allowlist
+  --require-binary-allowlist \
+  --payment-mode live \
+  --currency USD \
+  --tax-bps 0 \
+  --trusted-proxy 127.0.0.1 \
+  --hsts
 ```
 
-If `--admin-key` is omitted, the server generates a cryptographically random admin key via `/dev/urandom` at initialization and prints it once at startup.
+> Note: `--currency` and `--tax-bps` on `anvarea server` are currently validated CLI hints (not yet applied as server-wide checkout defaults).
 
-> **TLS Requirement:** `anvarea server` speaks plain HTTP/1.1 by design to avoid external TLS dependencies. Never expose port `8890` directly on untrusted networks; terminate TLS 1.3 at Caddy, nginx, or Envoy and restrict `anvarea server` to `127.0.0.1`.
+```powershell
+# Windows PowerShell
+$env:ANVAREA_STRIPE_SECRET_KEY = 'sk_test_...'
+$env:ANVAREA_STRIPE_WEBHOOK_SECRET = 'whsec_...'
+anvarea.exe server `
+  --bind 127.0.0.1:8890 `
+  --data-dir "$env:LOCALAPPDATA\anvarea-server" `
+  --strict-anti-re `
+  --require-binary-allowlist `
+  --payment-mode test `
+  --currency USD
+```
 
-### 8.2 Register Approved Binary Hashes
+### 9.2 Allowlist, Tenant, Seat, Billing & Rotation
 
 ```bash
-anvarea enterprise allowlist-add \
-  --server http://127.0.0.1:8890 \
-  --admin-key "$ANVAREA_ADMIN_KEY" \
-  --sha256 "$BINARY_SHA256" \
-  --label "anvarea-v0.2.1-release-hardened"
+# Allowlist binary & onboard tenant
+anvarea enterprise allowlist add --server "$URL" --admin-key "$ADM" --sha256 "$SHA" --label "v0.2.1"
+anvarea enterprise init-tenant --server "$URL" --admin-key "$ADM" --name "Acme Corp" --plan growth --credits-usd 50 --max-seats 5
+anvarea enterprise activate --server "$URL" --api-key "$KEY" --license-id "$LIC" --tenant-id "$TID" --server-pubkey "$PUB" --label "ci-01"
+
+# Payments, invoices, credit notes & key rotation
+anvarea enterprise payments checkout --amount-usd 25.00 --currency USD
+anvarea enterprise payments scan-checkout --operation security_audit --files 50 --loc 12000 --currency USD
+anvarea enterprise payments history --limit 20
+anvarea enterprise invoices
+anvarea enterprise credit-notes
+anvarea enterprise jwks --server "$URL"
+anvarea enterprise rotate-keys --server "$URL" --admin-key "$ADM"
+anvarea enterprise api-keys create --server "$URL" --admin-key "$ADM" --label ci-read --role auditor
+anvarea enterprise allowlist list --server "$URL" --admin-key "$ADM"
+anvarea enterprise seats list --server "$URL" --admin-key "$ADM"
+anvarea enterprise audit-export --server "$URL" --admin-key "$ADM" --out audit.ndjson
+anvarea enterprise backup --server "$URL" --admin-key "$ADM" --out backup.json
 ```
 
-### 8.3 Onboard a Tenant & Activate a Seat
+```powershell
+# Windows PowerShell equivalent (config auto-resolves to %APPDATA%\anvarea\enterprise.json)
+anvarea.exe enterprise payments checkout --amount-usd 25.00 --currency USD
+anvarea.exe enterprise jwks
+anvarea.exe scan .\repo --enterprise-config "$env:APPDATA\anvarea\enterprise.json" --receipt-out .\scan-receipt.json
+anvarea.exe enterprise verify-receipt --receipt .\scan-receipt.json --server-pubkey $PUB
+```
+
+### 9.3 GUI Studio & Monitoring
 
 ```bash
-anvarea enterprise init-tenant \
-  --server http://127.0.0.1:8890 \
-  --admin-key "$ANVAREA_ADMIN_KEY" \
-  --name "Acme Corp" \
-  --plan growth \
-  --credits-usd 50 \
-  --max-seats 5
+# Launch GUI (non-loopback requires --auth-token or ANVAREA_GUI_AUTH_TOKEN; auto-generates if omitted)
+anvarea gui ./repo --allow-root ./repo --enterprise-config ~/.config/anvarea/enterprise.json --no-open
 
-anvarea enterprise activate \
-  --server http://127.0.0.1:8890 \
-  --api-key "$TENANT_API_KEY" \
-  --license-id "$LICENSE_ID" \
-  --server-pubkey "$SERVER_PUBKEY_HEX" \
-  --tenant-id "$TENANT_ID" \
-  --label "ci-runner-01" \
-  --config ~/.config/anvarea/enterprise.json
+# Authenticated Prometheus metrics, ledger verification & alerts
+curl -fsS -H "Authorization: Bearer $ADM" http://127.0.0.1:8890/v1/metrics
+anvarea enterprise ledger --server http://127.0.0.1:8890 --admin-key "$ADM"
+anvarea enterprise alerts --server http://127.0.0.1:8890 --admin-key "$ADM"
 ```
 
-### 8.4 Run Metered Scans, Reports & Verify Receipts
+### 9.4 Sanitized Support Bundle
 
 ```bash
-anvarea scan ./repo \
-  --enterprise-config ~/.config/anvarea/enterprise.json \
-  --receipt-out ./scan-receipt.json
-
-anvarea report ./repo \
-  --framework soc2 \
-  --format html \
-  --org "Acme Corp" \
-  --enterprise-config ~/.config/anvarea/enterprise.json \
-  --receipt-out ./report-receipt.json \
-  --out ./soc2-report.html
-
-anvarea enterprise verify-receipt \
-  --receipt ./scan-receipt.json \
-  --server-pubkey "$SERVER_PUBKEY_HEX"
+anvarea support-bundle --enterprise-config ~/.config/anvarea/enterprise.json --format markdown --out support-bundle.md
 ```
 
-### 8.5 Launch the Enterprise GUI
-
-```bash
-anvarea gui ./repo \
-  --enterprise-config ~/.config/anvarea/enterprise.json \
-  --no-open
-```
-
-The GUI adds three enterprise tabs (**Enterprise & Pricing**, **Anti-Piracy & Integrity**, **Compliance, MCP & Support**) while keeping all proxy endpoints strictly locked to the CLI-configured server URL (zero SSRF) and enforcing `Host`/`Origin`/`Sec-Fetch-Site` checks.
-
-### 8.6 Routine Monitoring & Auditing
-
-- **Health:** `GET /health`
-- **Prometheus metrics:** `GET /v1/metrics`
-- **Hash-chained ledger integrity:** `anvarea enterprise ledger --server http://127.0.0.1:8890 --admin-key "$ANVAREA_ADMIN_KEY"` (verify `integrity_ok: true` and `broken_at: null`)
-- **Anti-piracy alerts:** `anvarea enterprise alerts --server http://127.0.0.1:8890 --admin-key "$ANVAREA_ADMIN_KEY"`
-- **Tenant usage & invoice:** `anvarea enterprise usage` and `anvarea enterprise invoice --out invoice.json`
-- **Backups:** Snapshot `--data-dir` atomically (state files are already written via temp file + rename); store backups encrypted at rest because they hold the server Ed25519 seed (`0600`).
-- **Key rotation & revocation:** See [SECURITY.md](../SECURITY.md).
-
----
-
-## 9. Support Bundle Workflow
-
-When escalating an issue to enterprise support without leaking credentials or customer source code:
-
-1. **Generate via CLI, GUI, or MCP:**
-   - CLI: `anvarea support-bundle --enterprise-config ~/.config/anvarea/enterprise.json --format markdown --out support-bundle.md`
-   - GUI: **Compliance, MCP & Support** tab → **Generate Support Bundle** → download Markdown or JSON
-   - MCP: `support_bundle` tool
-2. **Verify contents:** The bundle collects version metadata, rule counts, OS/arch diagnostics, local anti-RE telemetry, server reachability, and sanitized enterprise config fields — **API keys and secret tokens are strictly redacted**.
-3. **Attach to your private support ticket** along with any relevant receipt IDs (never attach raw client config JSON files, plaintext API keys, or Ed25519 seeds).
+Or via GUI (**Compliance, MCP & Support** tab) or MCP (`support_bundle`). All API keys, webhook secrets, admin keys, PEM blocks, and tokens are redacted automatically.

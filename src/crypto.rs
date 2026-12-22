@@ -5,9 +5,7 @@
 //! RFC 8032 (Ed25519 signatures) with zero external crate dependencies.
 
 use std::fmt;
-use std::fs::File;
 use std::hint::black_box;
-use std::io::Read;
 use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
 use std::sync::OnceLock;
@@ -54,10 +52,18 @@ impl fmt::Debug for SecretBytes {
 impl Drop for SecretBytes {
     fn drop(&mut self) {
         zeroize_slice(&mut self.0);
+        // Also wipe unused spare capacity left by prior truncations.
+        for slot in self.0.spare_capacity_mut() {
+            // SAFETY: `slot` points to valid, aligned, exclusively owned allocation bytes.
+            unsafe {
+                ptr::write_volatile(slot.as_mut_ptr(), 0u8);
+            }
+        }
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
-fn zeroize_slice(buf: &mut [u8]) {
+pub(crate) fn zeroize_slice(buf: &mut [u8]) {
     for byte in buf.iter_mut() {
         // SAFETY: `byte` is a valid, aligned, exclusively borrowed mutable reference.
         unsafe {
@@ -67,14 +73,47 @@ fn zeroize_slice(buf: &mut [u8]) {
     compiler_fence(Ordering::SeqCst);
 }
 
-/// Constant-time byte-slice equality check.
+fn zeroize_u32_slice(buf: &mut [u32]) {
+    for word in buf.iter_mut() {
+        // SAFETY: `word` is a valid, aligned, exclusively borrowed mutable reference.
+        unsafe {
+            ptr::write_volatile(word, 0u32);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn zeroize_u64_slice(buf: &mut [u64]) {
+    for word in buf.iter_mut() {
+        // SAFETY: `word` is a valid, aligned, exclusively borrowed mutable reference.
+        unsafe {
+            ptr::write_volatile(word, 0u64);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// Constant-time byte-slice equality check with per-iteration optimization barriers.
+///
+/// For variable-length secrets (e.g., operator keys or bearer tokens), prefer
+/// [`ct_eq_hashed`] so input lengths are not leaked via loop iteration count.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff: usize = a.len() ^ b.len();
+    let mut diff: usize = black_box(a.len() ^ b.len());
     let min_len = a.len().min(b.len());
     for i in 0..min_len {
-        diff |= (a[i] ^ b[i]) as usize;
+        diff |= black_box((a[i] ^ b[i]) as usize);
     }
     black_box(diff) == 0
+}
+
+/// Constant-time equality check for variable-length secrets via SHA-256 digests.
+pub fn ct_eq_hashed(a: &[u8], b: &[u8]) -> bool {
+    let mut ha = sha256(a);
+    let mut hb = sha256(b);
+    let eq = ct_eq(&ha, &hb);
+    zeroize_slice(&mut ha);
+    zeroize_slice(&mut hb);
+    eq
 }
 
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
@@ -113,16 +152,17 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>, CryptoError> {
     Ok(out)
 }
 
-/// Fill `out` with OS CSPRNG bytes from `/dev/urandom`.
+/// Fill `out` with OS CSPRNG bytes (Linux `getrandom(2)` with `/dev/urandom`
+/// `ENOSYS` fallback; Windows `BCryptGenRandom`). Fails closed on error.
 pub fn random_bytes(out: &mut [u8]) -> Result<(), CryptoError> {
-    if out.is_empty() {
-        return Ok(());
-    }
-    let mut file = File::open("/dev/urandom")
-        .map_err(|e| CryptoError(format!("failed to open /dev/urandom: {e}")))?;
-    file.read_exact(out)
-        .map_err(|e| CryptoError(format!("failed to read /dev/urandom: {e}")))?;
-    Ok(())
+    crate::platform::random_bytes(out).map_err(CryptoError)
+}
+
+/// Return `num_bytes` of OS CSPRNG entropy wrapped in zeroizing [`SecretBytes`].
+pub fn random_secret(num_bytes: usize) -> Result<SecretBytes, CryptoError> {
+    let mut buf = vec![0u8; num_bytes];
+    random_bytes(&mut buf)?;
+    Ok(SecretBytes::new(buf))
 }
 
 /// Return `num_bytes` of OS CSPRNG entropy encoded as lowercase hex.
@@ -139,8 +179,7 @@ pub fn random_hex(num_bytes: usize) -> Result<String, CryptoError> {
 // ============================================================================
 
 const SHA256_H0: [u32; 8] = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
 const SHA256_K: [u32; 64] = [
@@ -222,6 +261,8 @@ impl Sha256 {
         for (i, word) in self.state.iter().enumerate() {
             out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
         }
+        zeroize_u32_slice(&mut self.state);
+        zeroize_slice(&mut self.buf);
         out
     }
 
@@ -273,6 +314,9 @@ impl Sha256 {
         self.state[5] = self.state[5].wrapping_add(f);
         self.state[6] = self.state[6].wrapping_add(g);
         self.state[7] = self.state[7].wrapping_add(h);
+        zeroize_u32_slice(&mut w);
+        let mut regs = [a, b, c, d, e, f, g, h];
+        zeroize_u32_slice(&mut regs);
     }
 }
 
@@ -312,31 +356,38 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut inner = Sha256::new();
     inner.update(&ipad);
     inner.update(data);
-    let inner_digest = inner.finalize();
+    let mut inner_digest = inner.finalize();
 
     let mut outer = Sha256::new();
     outer.update(&opad);
     outer.update(&inner_digest);
     let out = outer.finalize();
 
+    zeroize_slice(&mut inner_digest);
     zeroize_slice(&mut key_block);
     zeroize_slice(&mut ipad);
     zeroize_slice(&mut opad);
     out
 }
 
-/// Derive key material using HKDF-SHA256 (RFC 5869).
+/// Fallible HKDF-SHA256 key derivation (RFC 5869).
 ///
-/// Per RFC 5869 §2.3, `out.len()` must not exceed `255 * 32` (8160) bytes.
-pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) {
+/// Returns an error if `out.len()` exceeds `255 * 32` (8160) bytes.
+pub fn try_hkdf_sha256(
+    salt: &[u8],
+    ikm: &[u8],
+    info: &[u8],
+    out: &mut [u8],
+) -> Result<(), CryptoError> {
     if out.is_empty() {
-        return;
+        return Ok(());
     }
-    assert!(
-        out.len() <= 255 * 32,
-        "HKDF-SHA256 output length {} exceeds RFC 5869 maximum of 8160 bytes",
-        out.len()
-    );
+    if out.len() > 255 * 32 {
+        return Err(CryptoError(format!(
+            "HKDF-SHA256 output length {} exceeds RFC 5869 maximum of 8160 bytes",
+            out.len()
+        )));
+    }
     let zero_salt = [0u8; 32];
     let salt_eff = if salt.is_empty() { &zero_salt } else { salt };
     let mut prk = hmac_sha256(salt_eff, ikm);
@@ -363,6 +414,19 @@ pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) {
 
     zeroize_slice(&mut prk);
     zeroize_slice(&mut prev);
+    Ok(())
+}
+
+/// Derive key material using HKDF-SHA256 (RFC 5869).
+///
+/// Per RFC 5869 §2.3, `out.len()` must not exceed `255 * 32` (8160) bytes.
+/// For untrusted output lengths, use [`try_hkdf_sha256`].
+pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) {
+    assert!(
+        try_hkdf_sha256(salt, ikm, info, out).is_ok(),
+        "HKDF-SHA256 output length {} exceeds RFC 5869 maximum of 8160 bytes",
+        out.len()
+    );
 }
 
 // ============================================================================
@@ -370,31 +434,97 @@ pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) {
 // ============================================================================
 
 const SHA512_H0: [u64; 8] = [
-    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
-    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+    0x6a09e667f3bcc908,
+    0xbb67ae8584caa73b,
+    0x3c6ef372fe94f82b,
+    0xa54ff53a5f1d36f1,
+    0x510e527fade682d1,
+    0x9b05688c2b3e6c1f,
+    0x1f83d9abfb41bd6b,
+    0x5be0cd19137e2179,
 ];
 
 const SHA512_K: [u64; 80] = [
-    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
-    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
-    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
-    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
-    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
-    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
-    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
-    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
-    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
-    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
-    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
-    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
-    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
-    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
-    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
-    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
-    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
-    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
-    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
-    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+    0x428a2f98d728ae22,
+    0x7137449123ef65cd,
+    0xb5c0fbcfec4d3b2f,
+    0xe9b5dba58189dbbc,
+    0x3956c25bf348b538,
+    0x59f111f1b605d019,
+    0x923f82a4af194f9b,
+    0xab1c5ed5da6d8118,
+    0xd807aa98a3030242,
+    0x12835b0145706fbe,
+    0x243185be4ee4b28c,
+    0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f,
+    0x80deb1fe3b1696b1,
+    0x9bdc06a725c71235,
+    0xc19bf174cf692694,
+    0xe49b69c19ef14ad2,
+    0xefbe4786384f25e3,
+    0x0fc19dc68b8cd5b5,
+    0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275,
+    0x4a7484aa6ea6e483,
+    0x5cb0a9dcbd41fbd4,
+    0x76f988da831153b5,
+    0x983e5152ee66dfab,
+    0xa831c66d2db43210,
+    0xb00327c898fb213f,
+    0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2,
+    0xd5a79147930aa725,
+    0x06ca6351e003826f,
+    0x142929670a0e6e70,
+    0x27b70a8546d22ffc,
+    0x2e1b21385c26c926,
+    0x4d2c6dfc5ac42aed,
+    0x53380d139d95b3df,
+    0x650a73548baf63de,
+    0x766a0abb3c77b2a8,
+    0x81c2c92e47edaee6,
+    0x92722c851482353b,
+    0xa2bfe8a14cf10364,
+    0xa81a664bbc423001,
+    0xc24b8b70d0f89791,
+    0xc76c51a30654be30,
+    0xd192e819d6ef5218,
+    0xd69906245565a910,
+    0xf40e35855771202a,
+    0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8,
+    0x1e376c085141ab53,
+    0x2748774cdf8eeb99,
+    0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63,
+    0x4ed8aa4ae3418acb,
+    0x5b9cca4f7763e373,
+    0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc,
+    0x78a5636f43172f60,
+    0x84c87814a1f0ab72,
+    0x8cc702081a6439ec,
+    0x90befffa23631e28,
+    0xa4506cebde82bde9,
+    0xbef9a3f7b2c67915,
+    0xc67178f2e372532b,
+    0xca273eceea26619c,
+    0xd186b8c721c0c207,
+    0xeada7dd6cde0eb1e,
+    0xf57d4f7fee6ed178,
+    0x06f067aa72176fba,
+    0x0a637dc5a2c898a6,
+    0x113f9804bef90dae,
+    0x1b710b35131c471b,
+    0x28db77f523047d84,
+    0x32caab7b40c72493,
+    0x3c9ebe0a15c9bebc,
+    0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6,
+    0x597f299cfc657e2a,
+    0x5fcb6fab3ad6faec,
+    0x6c44198c4a475817,
 ];
 
 struct Sha512 {
@@ -464,6 +594,7 @@ impl Sha512 {
         for (i, word) in self.state.iter().enumerate() {
             out[i * 8..(i + 1) * 8].copy_from_slice(&word.to_be_bytes());
         }
+        zeroize_u64_slice(&mut self.state);
         zeroize_slice(&mut self.buf);
         out
     }
@@ -520,6 +651,9 @@ impl Sha512 {
         self.state[5] = self.state[5].wrapping_add(f);
         self.state[6] = self.state[6].wrapping_add(g);
         self.state[7] = self.state[7].wrapping_add(h);
+        zeroize_u64_slice(&mut w);
+        let mut regs = [a, b, c, d, e, f, g, h];
+        zeroize_u64_slice(&mut regs);
     }
 }
 
@@ -561,12 +695,8 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
     state[2] = 0x79622d32;
     state[3] = 0x6b206574;
     for i in 0..8 {
-        state[4 + i] = u32::from_le_bytes([
-            key[i * 4],
-            key[i * 4 + 1],
-            key[i * 4 + 2],
-            key[i * 4 + 3],
-        ]);
+        state[4 + i] =
+            u32::from_le_bytes([key[i * 4], key[i * 4 + 1], key[i * 4 + 2], key[i * 4 + 3]]);
     }
     state[12] = counter;
     for i in 0..3 {
@@ -595,21 +725,40 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
         let word = working[i].wrapping_add(state[i]);
         out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
     }
+    zeroize_u32_slice(&mut working);
+    zeroize_u32_slice(&mut state);
     out
 }
 
-fn chacha20_xor(key: &[u8; 32], initial_counter: u32, nonce: &[u8; 12], input: &[u8]) -> Vec<u8> {
+const CHACHA20_MAX_LEN_BYTES: u64 = (u32::MAX as u64) * 64;
+
+fn chacha20_xor(
+    key: &[u8; 32],
+    initial_counter: u32,
+    nonce: &[u8; 12],
+    input: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    if (input.len() as u64) > CHACHA20_MAX_LEN_BYTES {
+        return Err(CryptoError(
+            "ChaCha20 input exceeds RFC 8439 32-bit block counter limit".to_string(),
+        ));
+    }
     let mut out = Vec::with_capacity(input.len());
     let mut counter = initial_counter;
-    for chunk in input.chunks(64) {
+    let total_chunks = input.len().div_ceil(64);
+    for (idx, chunk) in input.chunks(64).enumerate() {
         let mut keystream = chacha20_block(key, counter, nonce);
         for (b, ks) in chunk.iter().zip(keystream.iter()) {
             out.push(b ^ ks);
         }
         zeroize_slice(&mut keystream);
-        counter = counter.wrapping_add(1);
+        if idx + 1 < total_chunks {
+            counter = counter.checked_add(1).ok_or_else(|| {
+                CryptoError("ChaCha20 block counter overflow (would reuse keystream)".to_string())
+            })?;
+        }
     }
-    out
+    Ok(out)
 }
 
 struct Poly1305 {
@@ -633,7 +782,8 @@ impl Poly1305 {
         r_bytes[12] &= 252;
 
         let mask26 = 0x03ff_ffffu64;
-        let r0 = u32::from_le_bytes([r_bytes[0], r_bytes[1], r_bytes[2], r_bytes[3]]) as u64 & mask26;
+        let r0 =
+            u32::from_le_bytes([r_bytes[0], r_bytes[1], r_bytes[2], r_bytes[3]]) as u64 & mask26;
         let r1 = (u32::from_le_bytes([r_bytes[3], r_bytes[4], r_bytes[5], r_bytes[6]]) as u64 >> 2)
             & mask26;
         let r2 = (u32::from_le_bytes([r_bytes[6], r_bytes[7], r_bytes[8], r_bytes[9]]) as u64 >> 4)
@@ -804,6 +954,8 @@ impl Poly1305 {
         let s_lo = u128::from_le_bytes(self.s);
         let tag = h_lo.wrapping_add(s_lo).to_le_bytes();
 
+        zeroize_u64_slice(&mut self.r);
+        zeroize_u64_slice(&mut self.h);
         zeroize_slice(&mut self.s);
         zeroize_slice(&mut self.buf);
         tag
@@ -828,23 +980,40 @@ fn poly1305_aead_tag(otk: &[u8; 32], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] 
     mac.finalize()
 }
 
+/// Fallible ChaCha20-Poly1305 encryption (RFC 8439), checking the 32-bit
+/// block counter limit so counter wrap cannot reuse the Poly1305 one-time key.
+pub fn try_chacha20_poly1305_encrypt(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let mut poly_block = chacha20_block(key, 0, nonce);
+    let mut otk = [0u8; 32];
+    otk.copy_from_slice(&poly_block[..32]);
+    zeroize_slice(&mut poly_block);
+
+    let mut out = chacha20_xor(key, 1, nonce, plaintext)?;
+    let tag = poly1305_aead_tag(&otk, aad, &out);
+    zeroize_slice(&mut otk);
+    out.extend_from_slice(&tag);
+    Ok(out)
+}
+
 /// Encrypt with ChaCha20-Poly1305 (RFC 8439), returning `ciphertext || 16-byte tag`.
+///
+/// For untrusted or arbitrarily large inputs, prefer [`try_chacha20_poly1305_encrypt`].
 pub fn chacha20_poly1305_encrypt(
     key: &[u8; 32],
     nonce: &[u8; 12],
     aad: &[u8],
     plaintext: &[u8],
 ) -> Vec<u8> {
-    let mut poly_block = chacha20_block(key, 0, nonce);
-    let mut otk = [0u8; 32];
-    otk.copy_from_slice(&poly_block[..32]);
-    zeroize_slice(&mut poly_block);
-
-    let mut out = chacha20_xor(key, 1, nonce, plaintext);
-    let tag = poly1305_aead_tag(&otk, aad, &out);
-    zeroize_slice(&mut otk);
-    out.extend_from_slice(&tag);
-    out
+    assert!(
+        (plaintext.len() as u64) <= CHACHA20_MAX_LEN_BYTES,
+        "ChaCha20 plaintext exceeds RFC 8439 block counter limit"
+    );
+    try_chacha20_poly1305_encrypt(key, nonce, aad, plaintext).unwrap_or_default()
 }
 
 /// Decrypt and authenticate with ChaCha20-Poly1305 (RFC 8439).
@@ -878,7 +1047,18 @@ pub fn chacha20_poly1305_decrypt(
             "ChaCha20-Poly1305 authentication tag mismatch".to_string(),
         ));
     }
-    Ok(chacha20_xor(key, 1, nonce, ciphertext))
+    chacha20_xor(key, 1, nonce, ciphertext)
+}
+
+/// Decrypt and authenticate with ChaCha20-Poly1305, returning automatically
+/// zeroized [`SecretBytes`].
+pub fn chacha20_poly1305_decrypt_secret(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    ciphertext_and_tag: &[u8],
+) -> Result<SecretBytes, CryptoError> {
+    chacha20_poly1305_decrypt(key, nonce, aad, ciphertext_and_tag).map(SecretBytes::new)
 }
 
 // ============================================================================
@@ -947,6 +1127,11 @@ impl Ed25519Keypair {
     pub fn seed_hex(&self) -> String {
         hex_encode(&self.seed)
     }
+
+    /// Return a copy of the private seed wrapped in automatically zeroized [`SecretBytes`].
+    pub fn seed_secret(&self) -> SecretBytes {
+        SecretBytes::new(self.seed.to_vec())
+    }
 }
 
 /// Derive an Ed25519 keypair deterministically from a 32-byte seed.
@@ -1001,6 +1186,10 @@ pub fn ed25519_verify(public_key: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool
     let Some(big_r) = point_decompress(&r_bytes) else {
         return false;
     };
+    // Reject small-order R points ([8]R == O) to match strict Ed25519 verification.
+    if point_is_identity(&point_mul_8(&big_r)) {
+        return false;
+    }
 
     let k_hash = sha512(&[&r_bytes, public_key, msg]);
     let k = scalar_reduce_64(&k_hash);
@@ -1021,34 +1210,26 @@ const FE_ONE: Fe = [1, 0, 0, 0, 0];
 
 // p = 2^255 - 19 in little-endian bytes.
 const P_BYTES: [u8; 32] = [
-    0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+    0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
 ];
 
 // p - 2 = 2^255 - 21 in little-endian bytes.
 const P_MINUS_2_BYTES: [u8; 32] = [
-    0xeb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+    0xeb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
 ];
 
 // (p - 5) / 8 = 2^252 - 3 in little-endian bytes.
 const P_MINUS_5_DIV_8_BYTES: [u8; 32] = [
-    0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+    0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
 ];
 
 // (p - 1) / 4 = 2^253 - 5 in little-endian bytes.
 const P_MINUS_1_DIV_4_BYTES: [u8; 32] = [
-    0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
+    0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f,
 ];
 
 // Group order L = 2^252 + 27742317777372353535851937790883648493 (little-endian).
@@ -1080,7 +1261,10 @@ fn curve_constants() -> &'static CurveConstants {
     static CONSTANTS: OnceLock<CurveConstants> = OnceLock::new();
     CONSTANTS.get_or_init(|| {
         // d = -121665 / 121666 mod p (RFC 8032 §5.1)
-        let d = fe_mul(&fe_neg(&fe_from_u64(121_665)), &fe_inv(&fe_from_u64(121_666)));
+        let d = fe_mul(
+            &fe_neg(&fe_from_u64(121_665)),
+            &fe_inv(&fe_from_u64(121_666)),
+        );
         let d2 = fe_add(&d, &d);
         // sqrt(-1) = 2^((p - 1) / 4) mod p
         let sqrt_m1 = fe_pow_le(&fe_from_u64(2), &P_MINUS_1_DIV_4_BYTES);
@@ -1098,8 +1282,11 @@ fn curve_constants() -> &'static CurveConstants {
                 t: FE_ZERO,
             },
         };
-        let bx = recover_x_with(&by, 0, &constants.d, &constants.sqrt_m1)
-            .expect("RFC 8032 base point x must exist");
+        let bx = match recover_x_with(&by, 0, &constants.d, &constants.sqrt_m1) {
+            Some(x) => x,
+            None => FE_ZERO,
+        };
+        debug_assert!(recover_x_with(&by, 0, &constants.d, &constants.sqrt_m1).is_some());
         debug_assert_eq!(by_bytes[31] & 0x80, 0);
         CurveConstants {
             d: constants.d,
@@ -1244,7 +1431,7 @@ fn fe_inv(z: &Fe) -> Fe {
 
 #[inline]
 fn fe_cselect(a: &Fe, b: &Fe, choice: u8) -> Fe {
-    let mask = 0u64.wrapping_sub((choice & 1) as u64);
+    let mask = black_box(0u64.wrapping_sub((choice & 1) as u64));
     [
         (a[0] & !mask) | (b[0] & mask),
         (a[1] & !mask) | (b[1] & mask),
@@ -1294,13 +1481,9 @@ fn le32_lt(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut borrow: i16 = 0;
     for i in 0..32 {
         let diff = a[i] as i16 - b[i] as i16 - borrow;
-        if diff < 0 {
-            borrow = 1;
-        } else {
-            borrow = 0;
-        }
+        borrow = ((diff as u16) >> 15) as i16;
     }
-    borrow == 1
+    black_box(borrow) == 1
 }
 
 fn fe_from_bytes_canonical(bytes: &[u8; 32]) -> Option<Fe> {
@@ -1508,9 +1691,36 @@ fn scalar_mul_add(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
     let mut cl = [0u64; 4];
     for i in 0..4 {
         let off = i * 8;
-        al[i] = u64::from_le_bytes(a[off..off + 8].try_into().unwrap());
-        bl[i] = u64::from_le_bytes(b[off..off + 8].try_into().unwrap());
-        cl[i] = u64::from_le_bytes(c[off..off + 8].try_into().unwrap());
+        al[i] = u64::from_le_bytes([
+            a[off],
+            a[off + 1],
+            a[off + 2],
+            a[off + 3],
+            a[off + 4],
+            a[off + 5],
+            a[off + 6],
+            a[off + 7],
+        ]);
+        bl[i] = u64::from_le_bytes([
+            b[off],
+            b[off + 1],
+            b[off + 2],
+            b[off + 3],
+            b[off + 4],
+            b[off + 5],
+            b[off + 6],
+            b[off + 7],
+        ]);
+        cl[i] = u64::from_le_bytes([
+            c[off],
+            c[off + 1],
+            c[off + 2],
+            c[off + 3],
+            c[off + 4],
+            c[off + 5],
+            c[off + 6],
+            c[off + 7],
+        ]);
     }
 
     let mut prod = [0u64; 8];
@@ -1541,6 +1751,10 @@ fn scalar_mul_add(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
         wide[i * 8..(i + 1) * 8].copy_from_slice(&limb.to_le_bytes());
     }
     let reduced = scalar_reduce_64(&wide);
+    zeroize_u64_slice(&mut al);
+    zeroize_u64_slice(&mut bl);
+    zeroize_u64_slice(&mut cl);
+    zeroize_u64_slice(&mut prod);
     zeroize_slice(&mut wide);
     reduced
 }
@@ -1633,12 +1847,11 @@ mod tests {
 
     #[test]
     fn poly1305_rfc_8439_section_2_5_2() {
-        let key: [u8; 32] = hex_decode(
-            "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b",
-        )
-        .unwrap()
-        .try_into()
-        .unwrap();
+        let key: [u8; 32] =
+            hex_decode("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+                .unwrap()
+                .try_into()
+                .unwrap();
         let mut mac = Poly1305::new(&key);
         mac.update(b"Cryptographic Forum Research Group");
         assert_eq!(
@@ -1649,12 +1862,11 @@ mod tests {
 
     #[test]
     fn chacha20_poly1305_rfc_8439_section_2_8_2() {
-        let key: [u8; 32] = hex_decode(
-            "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-        )
-        .unwrap()
-        .try_into()
-        .unwrap();
+        let key: [u8; 32] =
+            hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+                .unwrap()
+                .try_into()
+                .unwrap();
         let nonce: [u8; 12] = hex_decode("070000004041424344454647")
             .unwrap()
             .try_into()
@@ -1704,7 +1916,10 @@ mod tests {
 
         // Verify d * 121666 == -121665 mod p.
         let d_check = fe_mul(&cc.d, &fe_from_u64(121_666));
-        assert_eq!(fe_to_bytes(&d_check), fe_to_bytes(&fe_neg(&fe_from_u64(121_665))));
+        assert_eq!(
+            fe_to_bytes(&d_check),
+            fe_to_bytes(&fe_neg(&fe_from_u64(121_665)))
+        );
 
         // Verify [L]B == identity.
         let mut l_bytes = [0u8; 32];
@@ -1812,6 +2027,8 @@ mod tests {
         assert!(ct_eq(b"hello", b"hello"));
         assert!(!ct_eq(b"hello", b"hellp"));
         assert!(!ct_eq(b"hello", b"hell"));
+        assert!(ct_eq_hashed(b"variable-secret-1", b"variable-secret-1"));
+        assert!(!ct_eq_hashed(b"variable-secret-1", b"short"));
 
         let secret = SecretBytes::new(vec![1, 2, 3, 4]);
         assert_eq!(secret.as_bytes(), &[1, 2, 3, 4]);
@@ -1819,8 +2036,148 @@ mod tests {
         assert!(!secret.is_empty());
         assert_eq!(format!("{secret:?}"), "SecretBytes(<redacted len=4>)");
 
+        let r_sec = random_secret(32).unwrap();
+        assert_eq!(r_sec.len(), 32);
+
         let r = random_hex(16).unwrap();
         assert_eq!(r.len(), 32);
         assert_eq!(hex_decode(&r).unwrap().len(), 16);
+    }
+
+    #[test]
+    fn sha512_hmac_hkdf_and_chacha_extra_vectors() {
+        // FIPS 180-4 SHA-512 vectors (empty, "abc", 112-byte multi-block boundary)
+        assert_eq!(
+            hex_encode(&sha512(&[b""])),
+            "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+        );
+        assert_eq!(
+            hex_encode(&sha512(&[b"abc"])),
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        );
+        let msg112 = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+        assert_eq!(
+            hex_encode(&sha512(&[msg112])),
+            "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
+        );
+
+        // RFC 4231 HMAC-SHA256 TC 3, 4, 5
+        assert_eq!(
+            hex_encode(&hmac_sha256(&[0xaau8; 20], &[0xddu8; 50])),
+            "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
+        );
+        let key4 = hex_decode("0102030405060708090a0b0c0d0e0f10111213141516171819").unwrap();
+        assert_eq!(
+            hex_encode(&hmac_sha256(&key4, &[0xcdu8; 50])),
+            "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b"
+        );
+        assert_eq!(
+            hex_encode(&hmac_sha256(&[0x0cu8; 20], b"Test With Truncation")),
+            "a3b6167473100ee06e0c796c2955552bfa6f7c0a6a8aef8b93f860aab0cd20c5"
+        );
+
+        // RFC 5869 HKDF-SHA256 TC 2 (80-byte inputs, 82-byte output) + error limit
+        let ikm2: Vec<u8> = (0x00u8..0x50).collect();
+        let salt2: Vec<u8> = (0x60u8..0xb0).collect();
+        let info2: Vec<u8> = (0xb0u8..=0xff).collect();
+        let mut okm2 = [0u8; 82];
+        try_hkdf_sha256(&salt2, &ikm2, &info2, &mut okm2).unwrap();
+        assert_eq!(
+            hex_encode(&okm2),
+            "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87"
+        );
+        let mut too_big = vec![0u8; 255 * 32 + 1];
+        assert!(try_hkdf_sha256(&[], &ikm2, &[], &mut too_big).is_err());
+
+        // RFC 8439 §2.3.2 ChaCha20 block test vector (counter = 1)
+        let key: [u8; 32] = (0x00u8..0x20).collect::<Vec<_>>().try_into().unwrap();
+        let nonce: [u8; 12] = [
+            0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let blk = chacha20_block(&key, 1, &nonce);
+        assert_eq!(hex_encode(&blk[..16]), "10f1e7e4d13b5915500fdd1fa32071c4");
+        // Empty plaintext AEAD roundtrip via fallible & SecretBytes helpers
+        let sealed = try_chacha20_poly1305_encrypt(&key, &nonce, b"aad", b"").unwrap();
+        assert_eq!(sealed.len(), 16);
+        let opened = chacha20_poly1305_decrypt_secret(&key, &nonce, b"aad", &sealed).unwrap();
+        assert!(opened.is_empty());
+    }
+
+    #[test]
+    fn ed25519_rejects_torsion_non_canonical_and_malleability() {
+        let kp = ed25519_keypair_from_seed(&[0x11u8; 32]);
+        let msg = b"strict-ed25519-edge-cases";
+        let sig = kp.sign(msg);
+        assert!(ed25519_verify(&kp.public_key, msg, &sig));
+        assert_eq!(kp.seed_secret().as_bytes(), &[0x11u8; 32]);
+
+        // Reject all non-canonical y >= p and negative zero (-0) for both A and R.
+        let mut neg_zero = [0u8; 32];
+        neg_zero[0] = 1;
+        neg_zero[31] = 0x80;
+        let mut p_plus_1 = P_BYTES;
+        p_plus_1[0] = p_plus_1[0].wrapping_add(1);
+        for bad_pt in [P_BYTES, p_plus_1, neg_zero] {
+            assert!(!ed25519_verify(&bad_pt, msg, &sig));
+            let mut bad_r_sig = sig;
+            bad_r_sig[..32].copy_from_slice(&bad_pt);
+            assert!(!ed25519_verify(&kp.public_key, msg, &bad_r_sig));
+        }
+
+        // Reject S = L + 1 and S = max.
+        let mut l_bytes = [0u8; 32];
+        for (i, limb) in L_LIMBS.iter().enumerate() {
+            l_bytes[i * 8..(i + 1) * 8].copy_from_slice(&limb.to_le_bytes());
+        }
+        let mut l_plus_1 = l_bytes;
+        l_plus_1[0] = l_plus_1[0].wrapping_add(1);
+        for bad_s in [l_bytes, l_plus_1, [0xffu8; 32]] {
+            let mut bad_sig = sig;
+            bad_sig[32..].copy_from_slice(&bad_s);
+            assert!(!ed25519_verify(&kp.public_key, msg, &bad_sig));
+        }
+
+        // Reject small-order torsion points (orders 1, 2, 4, 8) for both A and R.
+        let mut ord2 = [0u8; 32];
+        ord2.copy_from_slice(&fe_to_bytes(&fe_neg(&FE_ONE)));
+        let ord4_a = point_compress(&ExtPoint {
+            x: curve_constants().sqrt_m1,
+            y: FE_ZERO,
+            z: FE_ONE,
+            t: FE_ZERO,
+        });
+        let ord4_b = point_compress(&ExtPoint {
+            x: fe_neg(&curve_constants().sqrt_m1),
+            y: FE_ZERO,
+            z: FE_ONE,
+            t: FE_ZERO,
+        });
+        for torsion in [point_compress(&point_identity()), ord2, ord4_a, ord4_b] {
+            let mut bad_r_sig = sig;
+            bad_r_sig[..32].copy_from_slice(&torsion);
+            assert!(!ed25519_verify(&kp.public_key, msg, &bad_r_sig));
+            assert!(!ed25519_verify(&torsion, msg, &sig));
+        }
+
+        // Verify and reject all 8 Ed25519 small-order torsion points (orders 1, 2, 4, 8).
+        let small_order_hex = [
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000080",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        ];
+        for hex in small_order_hex {
+            let pt: [u8; 32] = hex_decode(hex).unwrap().try_into().unwrap();
+            let decomp = point_decompress(&pt).unwrap();
+            assert!(point_is_identity(&point_mul_8(&decomp)));
+            assert!(!ed25519_verify(&pt, msg, &sig));
+            let mut bad_r_sig = sig;
+            bad_r_sig[..32].copy_from_slice(&pt);
+            assert!(!ed25519_verify(&kp.public_key, msg, &bad_r_sig));
+        }
     }
 }

@@ -1,0 +1,3 @@
+# Intentional vulnerable fixtures used by demo/run_demo.{sh,ps1}.
+# Do NOT ignore src/ so repository self-audits remain transparent.
+demo/sample_repo/

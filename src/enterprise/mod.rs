@@ -1,33 +1,59 @@
 pub mod client;
+pub mod payments;
 pub mod pricing;
 pub mod server;
 pub mod store;
 
 pub use client::{
-    admin_add_allowlist, admin_add_credits, admin_create_tenant, admin_get_ledger,
-    admin_list_alerts, admin_revoke_license, verify_offline_license, verify_scan_receipt,
-    ClientConfig, EnterpriseClient, ScanCompletionPayload, VerifiedScanSession,
+    admin_add_allowlist, admin_add_credits, admin_adjust_credits, admin_backup,
+    admin_create_api_key, admin_create_tenant, admin_delete_tenant, admin_export_audit_ndjson,
+    admin_get_ledger, admin_list_alerts, admin_list_allowlist, admin_list_seats,
+    admin_list_tenants, admin_record_dispute, admin_remove_allowlist, admin_renew_license,
+    admin_restore, admin_resume_tenant, admin_revoke_license, admin_revoke_seat,
+    admin_rotate_admin_key, admin_rotate_signing_key, admin_suspend_tenant, admin_update_plan,
+    check_config_permissions, send_signed_webhook_raw, verify_offline_license,
+    verify_offline_license_with_grace, verify_scan_receipt, verify_scan_receipt_with_keys,
+    verify_with_keyset, ClientConfig, EnterpriseClient, ExtendedClientConfig, PinnedKey,
+    ScanCompletionPayload, VerifiedScanSession,
+};
+pub use payments::{
+    compute_gateway_charge_units, format_credit_note_number, format_sequential_invoice_number,
+    validate_stripe_keys, verify_stripe_signature, AutoRechargeConfig, CheckoutRequest,
+    CheckoutResponse, CreditNote, MockPaymentProvider, PaymentMode, PaymentProvider,
+    PaymentPurpose, PaymentRecord, PaymentStatus, ProviderConfig, RefundRecord, RefundRequest,
+    RefundResponse, ScanEntitlement, StripePaymentProvider, WebhookEventRecord,
+    DEFAULT_WEBHOOK_TOLERANCE_S,
 };
 pub use pricing::{
-    estimate_scan_quote, format_micro_usd, format_signed_micro_usd, parse_usd_to_micro_usd,
-    pricing_catalog, OperationSpec, PlanSpec, PlanTier, PricingCatalog, ScanOperation, ScanQuote,
-    MICRO_USD_PER_USD,
+    calculate_tax, estimate_scan_quote, format_micro_currency, format_micro_usd,
+    format_signed_micro_currency, format_signed_micro_usd, gateway_minor_units_to_micro,
+    micro_to_gateway_minor_units, parse_usd_to_micro_usd, pricing_catalog, BillingAddress,
+    Currency, OperationSpec, PlanSpec, PlanTier, PricingCatalog, RoundingMode, ScanOperation,
+    ScanQuote, TaxBreakdown, TaxConfig, MICRO_USD_PER_USD,
 };
-pub use server::{serve_enterprise, EnterpriseServerHandle, ServerConfig};
+pub use server::{
+    serve_enterprise, serve_enterprise_with_options, EnterpriseServerHandle, ServerConfig,
+    ServerOptions,
+};
 pub use store::{
-    verify_ledger_entries, AllowlistEntry, ArchivedReport, DeviceSeat, EnterpriseStore,
-    InvoiceLineItem, LedgerEntry, LicenseRecord, SecurityAlert, SignedChallenge, SignedScanPermit,
-    SignedScanReceipt, StoreError, TenantInvoice, TenantRecord,
+    verify_ledger_entries, AllowlistEntry, AllowlistMeta, ApiKeyRecord, ArchivedReport,
+    AuditContext, AuthPrincipal, DeviceSeat, EnterpriseStore, InvoiceLineItem, LedgerEntry,
+    LicenseRecord, Role, SecurityAlert, SignedChallenge, SignedScanPermit, SignedScanReceipt,
+    StoreError, TenantInvoice, TenantRecord,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::anti_re::{collect_telemetry, current_binary_sha256, now_epoch_s};
-    use crate::crypto::{ed25519_generate_keypair, random_hex, sha256_hex};
+    use crate::crypto::{
+        ed25519_generate_keypair, hex_encode, hmac_sha256, random_hex, sha256_hex,
+    };
     use crate::enterprise::client::http_request_raw;
     use serde_json::json;
     use std::fs;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
     use std::path::PathBuf;
 
     fn temp_dir(label: &str) -> PathBuf {
@@ -44,14 +70,31 @@ mod tests {
         strict_anti_re: bool,
         require_allowlist: bool,
     ) -> (EnterpriseServerHandle, PathBuf) {
-        let dir = temp_dir(label);
-        let handle = EnterpriseServerHandle::start(ServerConfig {
-            bind_addr: "127.0.0.1:0".to_string(),
-            data_dir: dir.clone(),
-            admin_key: None,
+        start_test_server_opts(
+            label,
             strict_anti_re,
-            require_binary_allowlist: require_allowlist,
-        })
+            require_allowlist,
+            ServerOptions::default(),
+        )
+    }
+
+    fn start_test_server_opts(
+        label: &str,
+        strict_anti_re: bool,
+        require_allowlist: bool,
+        opts: ServerOptions,
+    ) -> (EnterpriseServerHandle, PathBuf) {
+        let dir = temp_dir(label);
+        let handle = EnterpriseServerHandle::start_with_options(
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".to_string(),
+                data_dir: dir.clone(),
+                admin_key: None,
+                strict_anti_re,
+                require_binary_allowlist: require_allowlist,
+            },
+            opts,
+        )
         .unwrap();
         (handle, dir)
     }
@@ -76,7 +119,11 @@ mod tests {
 
     #[test]
     fn test_full_handshake_invoice_reports_metrics() {
-        let (mut srv, dir) = start_test_server("handshake", false, true);
+        let opts = ServerOptions {
+            public_metrics: true,
+            ..Default::default()
+        };
+        let (mut srv, dir) = start_test_server_opts("handshake", false, true, opts);
         let bin_sha = current_binary_sha256();
         admin_add_allowlist(&srv.url(), srv.admin_key(), &bin_sha, Some("test-bin")).unwrap();
 
@@ -85,14 +132,14 @@ mod tests {
             srv.admin_key(),
             "Acme Security",
             PlanTier::PayAsYouGo,
-            5_000_000, // $5.00
+            5_000_000,
             2,
         )
         .unwrap();
         let clock_path = dir.join("clock.json");
-        let client = make_client_from_tenant(&srv, &created, srv.public_key_hex(), Some(clock_path));
+        let client =
+            make_client_from_tenant(&srv, &created, srv.public_key_hex(), Some(clock_path));
 
-        // Save/load config roundtrip
         let cfg_path = dir.join("client.json");
         client.config().save(&cfg_path).unwrap();
         let reloaded = ClientConfig::load(&cfg_path).unwrap();
@@ -104,17 +151,23 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        // Health, pricing, quote
         let health = client.health().unwrap();
         assert_eq!(health["ok"], true);
+        let jwks = client.fetch_jwks().unwrap();
+        assert_eq!(jwks["keys"].as_array().unwrap().len(), 1);
         let pricing = client.fetch_pricing().unwrap();
         assert_eq!(pricing.plans.len(), 4);
         let quote = client
-            .request_quote(PlanTier::PayAsYouGo, ScanOperation::SecurityAudit, 10, 1500, 2)
+            .request_quote(
+                PlanTier::PayAsYouGo,
+                ScanOperation::SecurityAudit,
+                10,
+                1500,
+                2,
+            )
             .unwrap();
         assert!(quote.total_micro_usd > 0);
 
-        // Activate seat + authorize + complete
         let act = client.activate_seat("dev-laptop").unwrap();
         assert_eq!(act["active_seats"], 1);
         let lic: LicenseRecord = serde_json::from_value(act["license"].clone()).unwrap();
@@ -124,7 +177,7 @@ mod tests {
             .authorize_scan(ScanOperation::SecurityAudit, 10, 1500, 2)
             .unwrap();
         assert_eq!(session.session_key.as_ref().unwrap().len(), 32);
-        assert!(session.watermark_id.starts_with("wm_") || !session.watermark_id.is_empty());
+        assert!(!session.watermark_id.is_empty());
 
         let receipt = client
             .complete_scan(
@@ -146,26 +199,28 @@ mod tests {
         assert!(receipt.billed_micro_usd <= session.permit.quoted_micro_usd);
         assert!(verify_scan_receipt(&receipt, srv.public_key_hex()).unwrap());
 
-        // Remote receipt verification
         let remote_chk = client.verify_receipt_remote(&receipt).unwrap();
         assert_eq!(remote_chk["valid_signature"], true);
         assert_eq!(remote_chk["recorded_on_server"], true);
 
-        // Mutated receipt fails verification
         let mut bad_receipt = receipt.clone();
         bad_receipt.billed_micro_usd += 1;
         assert!(!verify_scan_receipt(&bad_receipt, srv.public_key_hex()).unwrap());
 
-        // Usage, invoice, reports, ledger, metrics
         let usage = client.usage().unwrap();
         assert_eq!(usage["total_scans_completed"], 1);
         let inv = client.invoice().unwrap();
         assert_eq!(inv["ledger_integrity_ok"], true);
         assert_eq!(inv["metered_scans_completed"], 1);
-        assert_eq!(inv["total_scan_charges_micro_usd"], receipt.billed_micro_usd);
+        assert_eq!(
+            inv["total_scan_charges_micro_usd"],
+            receipt.billed_micro_usd
+        );
+        assert!(inv["invoice_id"].as_str().unwrap().starts_with("INV-"));
 
         let reports = client.list_reports().unwrap();
         assert_eq!(reports["count"], 1);
+        assert!(reports["reports"][0].get("report_excerpt").is_none());
         let rep_id = reports["reports"][0]["report_id"].as_str().unwrap();
         let rep = client.get_report(rep_id).unwrap();
         assert_eq!(rep["report"]["findings_count"], 7);
@@ -190,13 +245,12 @@ mod tests {
         let bin_sha = current_binary_sha256();
         admin_add_allowlist(&srv.url(), srv.admin_key(), &bin_sha, Some("official")).unwrap();
 
-        // 1. Insufficient credits -> 402
         let poor = admin_create_tenant(
             &srv.url(),
             srv.admin_key(),
             "PoorOrg",
             PlanTier::PayAsYouGo,
-            1_000, // $0.001 — not enough for StandardScan
+            1_000,
             1,
         )
         .unwrap();
@@ -208,7 +262,6 @@ mod tests {
             .expect("expected 402");
         assert!(err_402.contains("402"), "got: {err_402}");
 
-        // 2. Wrong pinned server public key -> client error
         let rich = admin_create_tenant(
             &srv.url(),
             srv.admin_key(),
@@ -220,14 +273,16 @@ mod tests {
         .unwrap();
         let fake_kp = ed25519_generate_keypair().unwrap();
         let bad_pin_client = make_client_from_tenant(&srv, &rich, &fake_kp.public_hex(), None);
-        let pin_err = bad_pin_client.activate_seat("box1").err().expect("pin error");
-        assert!(pin_err.contains("signature") || pin_err.contains("pinned"), "got: {pin_err}");
+        let pin_err = bad_pin_client.activate_seat("box1").expect_err("pin error");
+        assert!(
+            pin_err.contains("signature") || pin_err.contains("pinned"),
+            "got: {pin_err}"
+        );
 
         let api_key = rich["api_key"].as_str().unwrap();
         let lic_id = rich["license_id"].as_str().unwrap();
         let fp = collect_telemetry(false).machine_fingerprint;
 
-        // 3. Seat overflow (2nd distinct device on 1-seat license) -> 403
         let (st_seat, _) = http_request_raw(
             &srv.url(),
             "POST",
@@ -243,7 +298,6 @@ mod tests {
         .unwrap();
         assert_eq!(st_seat, 403);
 
-        // Helper to mint a valid challenge nonce for raw attack calls
         let mint_nonce = |server_url: &str| -> String {
             let (st, body) = http_request_raw(
                 server_url,
@@ -261,7 +315,6 @@ mod tests {
             v["nonce"].as_str().unwrap().to_string()
         };
 
-        // 4. Modified binary SHA-256 -> 403
         let n1 = mint_nonce(&srv.url());
         let tampered_bin = "deadbeef".repeat(8);
         let (st_bin, _) = http_request_raw(
@@ -283,7 +336,6 @@ mod tests {
         .unwrap();
         assert_eq!(st_bin, 403);
 
-        // 5. Replayed nonce (reusing n1) -> 403
         let (st_replay, replay_body) = http_request_raw(
             &srv.url(),
             "POST",
@@ -304,7 +356,6 @@ mod tests {
         assert_eq!(st_replay, 403);
         assert!(String::from_utf8_lossy(&replay_body).contains("nonce_replay"));
 
-        // 6. Debugger telemetry flag -> 403
         let n2 = mint_nonce(&srv.url());
         let (st_dbg, dbg_body) = http_request_raw(
             &srv.url(),
@@ -326,7 +377,6 @@ mod tests {
         assert_eq!(st_dbg, 403);
         assert!(String::from_utf8_lossy(&dbg_body).contains("debugger_detected"));
 
-        // 7. Revoked license -> 403
         admin_revoke_license(&srv.url(), srv.admin_key(), lic_id, Some("chargeback")).unwrap();
         let good_client = make_client_from_tenant(&srv, &rich, srv.public_key_hex(), None);
         let rev_err = good_client
@@ -335,23 +385,18 @@ mod tests {
             .expect("expected 403 revoked");
         assert!(rev_err.contains("403"), "got: {rev_err}");
 
-        // 8. Malformed JSON -> 400 (no panic!)
-        let (st_bad, _) = http_request_raw(
-            &srv.url(),
-            "POST",
-            "/v1/quote",
-            None,
-            None,
-        )
-        .unwrap();
+        let (st_bad, _) = http_request_raw(&srv.url(), "POST", "/v1/quote", None, None).unwrap();
         assert_eq!(st_bad, 400);
 
-        // 9. Unauthorized admin access -> 401
         let (st_unauth, _) =
             http_request_raw(&srv.url(), "GET", "/v1/admin/alerts", Some("bad"), None).unwrap();
         assert_eq!(st_unauth, 401);
 
-        // Alerts recorded for all attacks
+        // /v1/metrics is auth-gated by default now!
+        let (st_metrics, _) =
+            http_request_raw(&srv.url(), "GET", "/v1/metrics", None, None).unwrap();
+        assert_eq!(st_metrics, 401);
+
         let alerts = admin_list_alerts(&srv.url(), srv.admin_key()).unwrap();
         let cats: Vec<&str> = alerts["alerts"]
             .as_array()
@@ -364,6 +409,256 @@ mod tests {
         assert!(cats.contains(&"nonce_replay"), "alerts: {cats:?}");
         assert!(cats.contains(&"debugger_detected"), "alerts: {cats:?}");
         assert!(cats.contains(&"revoked_license"), "alerts: {cats:?}");
+
+        srv.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_payments_webhook_entitlement_refund_dispute_and_autorecharge() {
+        let wh_secret = "whsec_integration_test_secret_1234";
+        let opts = ServerOptions {
+            payment_provider: Some(ProviderConfig::Mock),
+            webhook_secret_override: Some(wh_secret.to_string()),
+            ..Default::default()
+        };
+        let (mut srv, dir) = start_test_server_opts("payments", false, false, opts);
+        let tenant = admin_create_tenant(
+            &srv.url(),
+            srv.admin_key(),
+            "PayCorp",
+            PlanTier::PayAsYouGo,
+            0,
+            2,
+        )
+        .unwrap();
+        let client = make_client_from_tenant(&srv, &tenant, srv.public_key_hex(), None);
+        client.activate_seat("runner").unwrap();
+
+        // 1. Wallet top-up checkout + signed webhook settlement + replay dedup
+        let co = client
+            .create_wallet_checkout(
+                10_000_000,
+                Currency::Usd,
+                "https://example.com/ok",
+                "https://example.com/cancel",
+                Some("idem-wallet-1"),
+            )
+            .unwrap();
+        let pay_id = co["payment_id"].as_str().unwrap();
+        assert_eq!(co["status"], "pending");
+
+        // Idempotent retry returns same payment_id
+        let co_retry = client
+            .create_wallet_checkout(
+                10_000_000,
+                Currency::Usd,
+                "https://example.com/ok",
+                "https://example.com/cancel",
+                Some("idem-wallet-1"),
+            )
+            .unwrap();
+        assert_eq!(co_retry["payment_id"], pay_id);
+
+        let evt_body = serde_json::to_vec(&json!({
+            "id": "evt_wallet_1",
+            "type": "checkout.session.completed",
+            "livemode": false,
+            "data": { "object": { "id": co["external_id"], "metadata": { "payment_id": pay_id } } }
+        }))
+        .unwrap();
+        let ts = now_epoch_s();
+        let mut payload = format!("{ts}.").into_bytes();
+        payload.extend_from_slice(&evt_body);
+        let sig = format!(
+            "t={ts},v1={}",
+            hex_encode(&hmac_sha256(wh_secret.as_bytes(), &payload))
+        );
+        let (ws, wb) = send_signed_webhook_raw(&srv.url(), &sig, &evt_body).unwrap();
+        assert_eq!(ws, 200, "{}", String::from_utf8_lossy(&wb));
+        assert_eq!(client.usage().unwrap()["credits_micro_usd"], 10_000_000);
+
+        // Duplicate webhook is deduplicated (no double credit!)
+        let (ws2, wb2) = send_signed_webhook_raw(&srv.url(), &sig, &evt_body).unwrap();
+        assert_eq!(ws2, 200);
+        assert!(String::from_utf8_lossy(&wb2).contains("true"));
+        assert_eq!(client.usage().unwrap()["credits_micro_usd"], 10_000_000);
+
+        // Live-mode webhook against test server rejected
+        let live_evt = serde_json::to_vec(&json!({
+            "id": "evt_live_bad",
+            "type": "checkout.session.completed",
+            "livemode": true,
+            "data": { "object": { "id": "cs_live_1" } }
+        }))
+        .unwrap();
+        let mut lp = format!("{ts}.").into_bytes();
+        lp.extend_from_slice(&live_evt);
+        let lsig = format!(
+            "t={ts},v1={}",
+            hex_encode(&hmac_sha256(wh_secret.as_bytes(), &lp))
+        );
+        let (ls, _) = send_signed_webhook_raw(&srv.url(), &lsig, &live_evt).unwrap();
+        assert_eq!(ls, 400);
+
+        // 2. Direct pay-per-scan checkout -> entitlement -> authorize & complete
+        let sco = client
+            .create_scan_checkout(
+                ScanOperation::StandardScan,
+                10,
+                2000,
+                1,
+                Currency::Usd,
+                "https://example.com/ok",
+                "https://example.com/cancel",
+                Some("idem-scan-1"),
+            )
+            .unwrap();
+        let spay_id = sco["payment_id"].as_str().unwrap();
+        let sevt = serde_json::to_vec(&json!({
+            "id": "evt_scan_1",
+            "type": "checkout.session.completed",
+            "livemode": false,
+            "data": { "object": { "id": sco["external_id"], "metadata": { "payment_id": spay_id } } }
+        }))
+        .unwrap();
+        let mut sp = format!("{ts}.").into_bytes();
+        sp.extend_from_slice(&sevt);
+        let ssig = format!(
+            "t={ts},v1={}",
+            hex_encode(&hmac_sha256(wh_secret.as_bytes(), &sp))
+        );
+        let (ss, _) = send_signed_webhook_raw(&srv.url(), &ssig, &sevt).unwrap();
+        assert_eq!(ss, 200);
+        let ents = client.list_entitlements().unwrap();
+        let eid = ents["entitlements"][0]["entitlement_id"].as_str().unwrap();
+        let sess = client
+            .authorize_scan_with_entitlement(ScanOperation::StandardScan, 5, 1000, 1, Some(eid))
+            .unwrap();
+        let rcp = client
+            .complete_scan(
+                &sess.permit.permit_id,
+                &ScanCompletionPayload {
+                    findings_count: 1,
+                    critical_count: 0,
+                    high_count: 0,
+                    actual_files: 5,
+                    actual_loc: 1000,
+                    duration_ms: 5,
+                    report_sha256: sha256_hex(b"direct-scan"),
+                    report_format: "json".to_string(),
+                    report_excerpt: "{}".to_string(),
+                },
+            )
+            .unwrap();
+        assert!(verify_scan_receipt(&rcp, srv.public_key_hex()).unwrap());
+
+        // 3. Partial refund creates credit note and claws back wallet balance
+        let rf = client
+            .request_refund(
+                pay_id,
+                Some(2_000_000),
+                "requested_by_customer",
+                Some("idem-ref-1"),
+            )
+            .unwrap();
+        assert!(rf["credit_note"]["credit_note_number"]
+            .as_str()
+            .unwrap()
+            .starts_with("CN-"));
+        assert_eq!(client.usage().unwrap()["credits_micro_usd"], 8_000_000);
+
+        // 4. Auto-recharge config & trigger
+        client
+            .set_auto_recharge(&json!({
+                "enabled": true,
+                "threshold_micro_usd": 10_000_000,
+                "recharge_amount_micro_usd": 5_000_000,
+                "max_monthly_micro_usd": 20_000_000,
+                "payment_method_id": "pm_card_test_123"
+            }))
+            .unwrap();
+        let ar = client.trigger_auto_recharge(Some("idem-ar-1")).unwrap();
+        assert_eq!(ar["triggered"], true);
+        assert_eq!(client.usage().unwrap()["credits_micro_usd"], 13_000_000);
+
+        // 5. Dispute + chargeback lost suspends tenant & claws back
+        admin_record_dispute(&srv.url(), srv.admin_key(), pay_id, Some("fraud"), None).unwrap();
+        let lost =
+            admin_record_dispute(&srv.url(), srv.admin_key(), pay_id, None, Some(false)).unwrap();
+        assert_eq!(lost["status"], "chargeback_lost");
+        assert!(client.usage().is_err());
+
+        srv.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_http_smuggling_rejected_and_rbac_lifecycle() {
+        let (mut srv, dir) = start_test_server("smuggle", false, false);
+        let addr = srv.addr();
+
+        let send_raw = |raw: &[u8]| -> String {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(raw).unwrap();
+            let mut buf = Vec::new();
+            s.read_to_end(&mut buf).unwrap();
+            String::from_utf8_lossy(&buf).into_owned()
+        };
+
+        // CL + TE together -> 400
+        let r1 = send_raw(b"POST /v1/quote HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n{}");
+        assert!(r1.starts_with("HTTP/1.1 400"), "got: {r1}");
+
+        // Duplicate Content-Length -> 400
+        let r2 = send_raw(b"POST /v1/quote HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}");
+        assert!(r2.starts_with("HTTP/1.1 400"), "got: {r2}");
+
+        // Whitespace before colon -> 400
+        let r3 = send_raw(b"GET /health HTTP/1.1\r\nHost : x\r\n\r\n");
+        assert!(r3.starts_with("HTTP/1.1 400"), "got: {r3}");
+
+        // Leading '+' in Content-Length -> 400
+        let r4 = send_raw(b"POST /v1/quote HTTP/1.1\r\nHost: x\r\nContent-Length: +2\r\n\r\n{}");
+        assert!(r4.starts_with("HTTP/1.1 400"), "got: {r4}");
+
+        // RBAC: auditor can read ledger, cannot create tenant
+        let aud = admin_create_api_key(
+            &srv.url(),
+            srv.admin_key(),
+            None,
+            "auditor",
+            &[],
+            "audit-ro",
+            None,
+        )
+        .unwrap();
+        let aud_key = aud["api_key"].as_str().unwrap();
+        let (st_ok, _) =
+            http_request_raw(&srv.url(), "GET", "/v1/admin/ledger", Some(aud_key), None).unwrap();
+        assert_eq!(st_ok, 200);
+        let (st_deny, _) = http_request_raw(
+            &srv.url(),
+            "POST",
+            "/v1/admin/tenants",
+            Some(aud_key),
+            Some(&json!({"name": "Nope"})),
+        )
+        .unwrap();
+        assert_eq!(st_deny, 403);
+
+        // Allowlist add/list/remove
+        let sha = "cc".repeat(32);
+        admin_add_allowlist(&srv.url(), srv.admin_key(), &sha, Some("v1")).unwrap();
+        assert_eq!(
+            admin_list_allowlist(&srv.url(), srv.admin_key()).unwrap()["count"],
+            1
+        );
+        admin_remove_allowlist(&srv.url(), srv.admin_key(), &sha).unwrap();
+        assert_eq!(
+            admin_list_allowlist(&srv.url(), srv.admin_key()).unwrap()["count"],
+            0
+        );
 
         srv.stop();
         let _ = fs::remove_dir_all(&dir);
