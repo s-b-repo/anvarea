@@ -377,10 +377,10 @@ fn find_system_curl() -> Result<PathBuf, String> {
         if p.is_file() {
             return Ok(p);
         }
-        return Err(format!(
+        Err(format!(
             "system curl.exe not found at {} (required for native HTTPS transport)",
             p.display()
-        ));
+        ))
     }
     #[cfg(unix)]
     {

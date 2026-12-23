@@ -1138,7 +1138,7 @@ impl FileLock {
                     lp_overlapped: *mut Overlapped,
                 ) -> i32;
             }
-            let handle = file.as_raw_handle() as *mut std::ffi::c_void;
+            let handle = file.as_raw_handle();
             for attempt in 0..20 {
                 let mut ov = Overlapped {
                     internal: 0,
@@ -1209,7 +1209,7 @@ impl Drop for FileLock {
                     lp_overlapped: *mut Overlapped,
                 ) -> i32;
             }
-            let handle = self.file.as_raw_handle() as *mut std::ffi::c_void;
+            let handle = self.file.as_raw_handle();
             let mut ov = Overlapped {
                 internal: 0,
                 internal_high: 0,
