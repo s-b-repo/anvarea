@@ -1,21 +1,39 @@
 use crate::crypto::sha256_hex;
 use crate::lang::{
-    classify_file, compute_comment_flags_and_code, discover_files, match_rust_raw_string_start,
-    normalize_rel_path, strip_trailing_comment,
+    classify_source, compute_comment_flags_and_code, discover_files, match_rust_raw_string_start,
+    normalize_rel_path, strip_trailing_comment, LexedLine,
 };
 use crate::model::{
     Category, CategoryStats, IndexKind, LangGroup, LineScope, MatchSample, Rule, ScanConfig,
     ScanMeta, ScanReport, Severity, Tier, TriggeredRule,
 };
+use crate::structure::{join_lines, line_contexts, Join, LineContext};
 use aho_corasick::AhoCorasick;
 use memchr::memmem;
 use regex::bytes::{Regex, RegexBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::Instant;
+
+/// Upper bound for automatic worker selection; each worker holds its own regex cache and counters.
+const MAX_AUTO_WORKERS: usize = 8;
+
+fn worker_count(requested: usize, items: usize) -> usize {
+    let wanted = if requested > 0 {
+        requested
+    } else {
+        thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(MAX_AUTO_WORKERS)
+    };
+    wanted.clamp(1, items.max(1))
+}
 
 struct SubstrIndex {
     ac: AhoCorasick,
@@ -150,10 +168,15 @@ impl RegexCache {
 
 struct PendingYamlLoad {
     rule_idx: usize,
-    rel_path: String,
-    line: usize,
     loader_name: String,
-    snippet: String,
+    sample: OrderedSample,
+}
+
+/// A sample tagged with its file's position in the sorted file list, so results merged from
+/// several workers are identical to a sequential scan.
+struct OrderedSample {
+    file_idx: usize,
+    sample: MatchSample,
 }
 
 #[derive(Default)]
@@ -173,18 +196,58 @@ impl InlineSuppression {
 
 struct PreparedFileLines<'a> {
     raw_lines: Vec<&'a str>,
-    lower_lines: Vec<&'a str>,
+    /// Lower-cased raw lines without whitespace, for prefilter lookups.
+    squeezed_lines: Vec<Cow<'a, str>>,
     comment_flags: Vec<bool>,
-    code_lines: Vec<String>,
+    code_lines: Vec<LexedLine<'a>>,
     inline_sups: FxHashMap<usize, InlineSuppression>,
 }
 
+struct Hit {
+    rule_idx: usize,
+    line_idx: usize,
+    start: usize,
+    end: usize,
+    suppressed: bool,
+    /// Loader class of a `yaml.load` call, judged once every file has been read.
+    yaml_loader: Option<String>,
+}
+
+impl Hit {
+    /// Whether the two matches share at least half of the shorter one.
+    fn covers_most_of(&self, other: &Hit) -> bool {
+        let shared = self.end.min(other.end) as i64 - self.start.max(other.start) as i64;
+        let shorter = (self.end - self.start).min(other.end - other.start) as i64;
+        shared > 0 && shared * 2 >= shorter
+    }
+}
+
+/// Core rules from different categories that describe the same defect at the same place.
+const SAME_ISSUE: &[(&str, &str)] = &[
+    ("SEC-EXT-005", "CON-CORE-009"),
+    ("SEC-CORE-031", "CON-CORE-010"),
+    ("SEC-EXT-006", "CON-CORE-010"),
+    ("SEC-EXT-007", "CON-CORE-010"),
+    ("LOG-CORE-004", "CON-CORE-022"),
+    ("LOG-CORE-019", "CON-CORE-027"),
+    ("LOG-CORE-022", "CON-CORE-003"),
+    ("LOG-CORE-023", "CON-CORE-007"),
+    ("LOG-CORE-031", "CON-CORE-034"),
+    ("LOG-CORE-032", "CON-CORE-037"),
+    ("LOG-CORE-033", "CON-CORE-039"),
+    ("PERF-CORE-010", "CON-CORE-024"),
+    ("PERF-CORE-032", "CON-CORE-035"),
+    ("PERF-CORE-037", "CON-CORE-042"),
+    ("PERF-CORE-040", "QUA-CORE-047"),
+];
+
 struct ScanState {
+    file_idx: usize,
     cache: RegexCache,
     candidate_rules: Vec<usize>,
     seen_sub_pats: FxHashSet<usize>,
     rule_hit_counts: Vec<usize>,
-    rule_samples: FxHashMap<usize, Vec<MatchSample>>,
+    rule_samples: FxHashMap<usize, Vec<OrderedSample>>,
     candidate_rule_checks: usize,
     regex_executions: usize,
     suppressed_inline_count: usize,
@@ -196,6 +259,7 @@ struct ScanState {
 impl ScanState {
     fn new(num_rules: usize, cache_limit: usize) -> Self {
         Self {
+            file_idx: 0,
             cache: RegexCache::new(cache_limit),
             candidate_rules: Vec::with_capacity(2048),
             seen_sub_pats: FxHashSet::default(),
@@ -210,7 +274,38 @@ impl ScanState {
         }
     }
 
-    fn finalize_pending_yaml_loads(&mut self, max_samples_per_rule: usize) -> usize {
+    /// Folds another worker's results into this one. Call `finish_samples` once all are merged.
+    fn merge(&mut self, other: ScanState) {
+        for (mine, theirs) in self.rule_hit_counts.iter_mut().zip(other.rule_hit_counts) {
+            *mine += theirs;
+        }
+        for (rule_idx, samples) in other.rule_samples {
+            self.rule_samples
+                .entry(rule_idx)
+                .or_default()
+                .extend(samples);
+        }
+        self.candidate_rule_checks += other.candidate_rule_checks;
+        self.regex_executions += other.regex_executions;
+        self.suppressed_inline_count += other.suppressed_inline_count;
+        self.safe_yaml_loaders.extend(other.safe_yaml_loaders);
+        self.unsafe_yaml_loaders.extend(other.unsafe_yaml_loaders);
+        self.pending_yaml_loads.extend(other.pending_yaml_loads);
+    }
+
+    /// Resolves deferred YAML findings, then orders samples by file and line and applies the cap.
+    /// Each worker visits files in increasing order and keeps its own first `max` samples, so the
+    /// overall first `max` are always present here.
+    fn finish_samples(&mut self, max_samples_per_rule: usize) -> usize {
+        let added = self.finalize_pending_yaml_loads();
+        for samples in self.rule_samples.values_mut() {
+            samples.sort_by_key(|s| (s.file_idx, s.sample.line));
+            samples.truncate(max_samples_per_rule);
+        }
+        added
+    }
+
+    fn finalize_pending_yaml_loads(&mut self) -> usize {
         let mut added = 0usize;
         for pending in self.pending_yaml_loads.drain(..) {
             let is_safe = self.safe_yaml_loaders.contains(&pending.loader_name)
@@ -220,16 +315,338 @@ impl ScanState {
             }
             self.rule_hit_counts[pending.rule_idx] += 1;
             added += 1;
-            let samples = self.rule_samples.entry(pending.rule_idx).or_default();
-            if samples.len() < max_samples_per_rule {
-                samples.push(MatchSample {
-                    file: pending.rel_path,
-                    line: pending.line,
-                    snippet: pending.snippet,
-                });
-            }
+            self.rule_samples
+                .entry(pending.rule_idx)
+                .or_default()
+                .push(pending.sample);
         }
         added
+    }
+}
+
+fn take_samples(
+    samples: &mut FxHashMap<usize, Vec<OrderedSample>>,
+    rule_idx: usize,
+) -> Vec<MatchSample> {
+    samples
+        .remove(&rule_idx)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.sample)
+        .collect()
+}
+
+/// Per-thread accumulator for `scan_directory`.
+struct ScanWorker {
+    state: ScanState,
+    lang_file_counts: BTreeMap<String, usize>,
+    lang_match_counts: BTreeMap<String, usize>,
+    scanned_files: usize,
+    skipped_large_files: usize,
+    skipped_binary_files: usize,
+    skipped_non_utf8_files: usize,
+}
+
+impl ScanWorker {
+    fn new(num_rules: usize, cache_limit: usize) -> Self {
+        Self {
+            state: ScanState::new(num_rules, cache_limit),
+            lang_file_counts: BTreeMap::new(),
+            lang_match_counts: BTreeMap::new(),
+            scanned_files: 0,
+            skipped_large_files: 0,
+            skipped_binary_files: 0,
+            skipped_non_utf8_files: 0,
+        }
+    }
+
+    fn merge(&mut self, other: ScanWorker) {
+        self.state.merge(other.state);
+        for (lang, n) in other.lang_file_counts {
+            *self.lang_file_counts.entry(lang).or_insert(0) += n;
+        }
+        for (lang, n) in other.lang_match_counts {
+            *self.lang_match_counts.entry(lang).or_insert(0) += n;
+        }
+        self.scanned_files += other.scanned_files;
+        self.skipped_large_files += other.skipped_large_files;
+        self.skipped_binary_files += other.skipped_binary_files;
+        self.skipped_non_utf8_files += other.skipped_non_utf8_files;
+    }
+}
+
+fn join_worker<T>(handle: thread::ScopedJoinHandle<'_, T>) -> T {
+    handle
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Removes whitespace, so `foo (` and `foo(` look the same to the literal prefilters.
+fn squeeze(text: &str) -> Cow<'_, str> {
+    if text.contains(char::is_whitespace) {
+        Cow::Owned(text.split_whitespace().collect())
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn is_excluded(rule: &Rule, text: &str) -> bool {
+    if rule.exclude_substrings.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    rule.exclude_substrings
+        .iter()
+        .any(|ex| memmem::find(lower.as_bytes(), ex.as_bytes()).is_some())
+}
+
+/// Where a line must run for a rule to be meaningful.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Requirement {
+    Loop,
+    Async,
+}
+
+impl Requirement {
+    fn is_met(self, context: LineContext, before: &str) -> bool {
+        match self {
+            // The second case is a loop header and body written on one line.
+            Requirement::Loop => {
+                context.in_loop
+                    || before
+                        .split_once("for ")
+                        .is_some_and(|(_, header)| header.contains('{'))
+            }
+            Requirement::Async => context.in_async || before.contains("async "),
+        }
+    }
+}
+
+fn context_requirement(rule_id: &str) -> Option<Requirement> {
+    match rule_id {
+        // defer / go func in a loop; Regex, regexp and time.After per iteration.
+        "LOG-CORE-027" | "LOG-CORE-028" | "PERF-CORE-024" | "PERF-CORE-028" | "PERF-CORE-029" => {
+            Some(Requirement::Loop)
+        }
+        // Blocking sleeps and block_on only stall an executor from async code.
+        "PERF-CORE-023" | "PERF-CORE-026" | "CON-CORE-008" => Some(Requirement::Async),
+        _ => None,
+    }
+}
+
+/// Rules whose construct is usually written over several lines.
+fn join_mode(rule_id: &str) -> Option<Join> {
+    match rule_id {
+        // Empty or trivially short handler blocks.
+        "SWL-CORE-001" | "SWL-CORE-002" | "SWL-CORE-004" | "SWL-CORE-009" | "SWL-CORE-010"
+        | "SWL-CORE-017" | "SWL-CORE-019" | "SWL-CORE-022" | "SWL-CORE-024" | "SWL-CORE-026"
+        | "SWL-CORE-028" | "SWL-CORE-033" | "SWL-CORE-038" | "SWL-CORE-040" | "SWL-CORE-044"
+        | "SWL-EXT-001" | "SWL-EXT-006" | "CON-EXT-002" => Some(Join::Braces(3)),
+        "LOG-CORE-006" | "SWL-EXT-002" => Some(Join::Braces(20)),
+        "SWL-CORE-011" | "SWL-CORE-014" | "SWL-EXT-003" => Some(Join::PythonBody),
+        "SWL-EXT-004" | "LOG-CORE-044" => Some(Join::NextLine),
+        "LOG-CORE-024" => Some(Join::Parens(30)),
+        "LOG-CORE-041" | "LOG-CORE-042" => Some(Join::Statement(60)),
+        _ => None,
+    }
+}
+
+/// Panics and debug output are expected in tests.
+fn skips_rust_tests(rule: &Rule) -> bool {
+    rule.lang_group == LangGroup::Rust
+        && matches!(
+            rule.category,
+            Category::LogicBugsFlaws
+                | Category::ConcurrencyMemorySafety
+                | Category::PerformanceResources
+                | Category::CodeQualityMaintainability
+                | Category::ErrorSwallowing
+        )
+        && ["unwrap", "expect", "sleep", "println!", "dbg!"]
+            .iter()
+            .any(|w| rule.pattern.contains(w))
+}
+
+fn is_rust_test_path(rel_path: &str) -> bool {
+    normalize_rel_path(rel_path)
+        .split('/')
+        .rev()
+        .skip(1)
+        .any(|dir| matches!(dir, "tests" | "benches"))
+}
+
+/// Matches that are correct code even though the pattern fits. `span` is the match within `text`.
+fn is_known_safe(
+    rule: &Rule,
+    rel_path: &str,
+    code_lines: &[LexedLine<'_>],
+    line_idx: usize,
+    text: &str,
+    span: std::ops::Range<usize>,
+) -> bool {
+    match rule.id.as_str() {
+        // `x == null` deliberately covers undefined, and typeof always yields a string.
+        "LOG-CORE-014" => {
+            let Some(op) = text[span.clone()].find("==").map(|p| span.start + p) else {
+                return false;
+            };
+            let (left, right) = (text[..op].trim_end(), text[op + 2..].trim_start());
+            right.starts_with("null")
+                || right.starts_with("undefined")
+                || left.ends_with("null")
+                || left
+                    .rsplit_once("typeof ")
+                    .is_some_and(|(_, e)| !e.contains(|c: char| c.is_whitespace() || c == '&'))
+        }
+        // A bare except that re-raises does not hide anything.
+        "SWL-CORE-012" => {
+            let indent = |l: &str| l.len() - l.trim_start().len();
+            code_lines[line_idx + 1..]
+                .iter()
+                .map(|l| l.code.as_ref())
+                .filter(|l| !l.trim().is_empty())
+                .take_while(|l| indent(l) > indent(text))
+                .any(|l| l.trim() == "raise")
+        }
+        // Declarations of the function, such as TypeScript typings, are not calls.
+        "PERF-CORE-001" | "PERF-CORE-002" | "PERF-CORE-003" | "PERF-CORE-004" | "PERF-CORE-005"
+        | "PERF-CORE-006" => text[..span.start].trim_end().ends_with("function"),
+        "LOG-EXT-006" => text[..span.start].trim_end().ends_with("def"),
+        // Implementing custom deserialization, as opposed to reading an object stream.
+        "SEC-CORE-033" => text.contains("void readObject("),
+        // Inert links.
+        "SEC-CORE-046" => {
+            let target = text[span.start..].split_once(':').map_or("", |(_, t)| t);
+            target.starts_with("void(0") || target.starts_with(';')
+        }
+        // Lock() directly followed by a deferred unlock.
+        "CON-CORE-018" => code_lines[line_idx + 1..]
+            .iter()
+            .find(|l| !l.code.trim().is_empty())
+            .is_some_and(|l| l.code.contains("defer") && l.code.contains("nlock")),
+        // Printing is the job of binaries and build scripts.
+        "QUA-CORE-023" => {
+            let path = normalize_rel_path(rel_path);
+            matches!(path.rsplit('/').next(), Some("build.rs" | "main.rs"))
+                || path
+                    .split('/')
+                    .any(|d| matches!(d, "bin" | "examples" | "tests" | "benches"))
+        }
+        // In C++ this compares std::string values.
+        "LOG-EXT-035" => !rel_path.to_ascii_lowercase().ends_with(".c"),
+        "CON-EXT-001" => {
+            // Only `p = realloc(p, ..)` loses the original pointer.
+            let matched = &text[span];
+            let target = matched.split('=').next().unwrap_or_default().trim();
+            let source = matched
+                .rsplit('(')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(',')
+                .trim();
+            target != source
+        }
+        _ => rule.tier == Tier::Expanded && is_generated_misfire(rule, text, span),
+    }
+}
+
+/// Generated rules pair a noun with a construct, so each family needs its construct confirmed.
+/// Families are recognized by message, which the generator keeps identical within a family.
+fn is_generated_misfire(rule: &Rule, text: &str, span: std::ops::Range<usize>) -> bool {
+    let is = |family: &str| rule.message.contains(family);
+    let (before, matched, after) = (&text[..span.start], &text[span.clone()], &text[span.end..]);
+    let trimmed = text.trim_start();
+
+    if is("mutable default ") {
+        // A plain assignment is not a default argument.
+        return !(has_token(&text[..span.end], "def") || has_token(&text[..span.end], "lambda"));
+    }
+    if is("pass handler discards error") {
+        return trimmed.starts_with("class ") || trimmed.starts_with("def ");
+    }
+    if is("defer ignores returned error") {
+        // Unlock, Done, cancel and similar calls return nothing.
+        const FALLIBLE: &[&str] = &[
+            "close", "flush", "sync", "commit", "rollback", "shutdown", "remove", "write",
+        ];
+        let call = matched.to_ascii_lowercase();
+        let method = call.rsplit('.').next().unwrap_or_default();
+        return !FALLIBLE.iter().any(|f| method.starts_with(f));
+    }
+    if is("returns false on error") || is("returns nil on error") {
+        // `return nil, err` hands the error to the caller.
+        return after.trim_start().starts_with(',');
+    }
+    if is("Hot-path allocation") {
+        // `map = new Map()` names a variable rather than calling Array.map.
+        let word = matched.split(|c: char| !is_word_byte(c as u8)).next();
+        let is_method = matches!(word, Some("map" | "filter" | "forEach" | "reduce"));
+        return is_method
+            && !matched[word.map_or(0, str::len)..]
+                .trim_start()
+                .starts_with('(');
+    }
+    if is("debugger statement leftover") {
+        return !(matched.ends_with("debugger") && after.trim_start().starts_with(';'));
+    }
+    if is("TODO marker") || is("HACK workaround") || is("TEMP code") || is("XXX warning") {
+        let upto = &text[..span.end];
+        return !["//", "#", "--", "/*", "* ", "<!--", "%", ";"]
+            .iter()
+            .any(|c| upto.contains(c));
+    }
+    if is("manual delete double-free") {
+        return !matches!(
+            rule.lang_group,
+            LangGroup::C | LangGroup::Cpp | LangGroup::ObjC | LangGroup::Zig
+        );
+    }
+    if is("blocking .Result deadlock") {
+        return !matches!(rule.lang_group, LangGroup::CSharp | LangGroup::FSharp)
+            || before.trim_start().starts_with("//");
+    }
+    false
+}
+
+fn has_token(text: &str, token: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|w| w == token)
+}
+
+/// Whether matches that begin inside a string literal should be discarded for this rule.
+///
+/// Limited to languages whose string syntax the lexer models without interpolation gaps, and to
+/// rules about code structure. Secrets, URLs and text rules exist precisely to look inside strings.
+fn ignores_string_literals(rule: &Rule, primary_lang: LangGroup) -> bool {
+    let lexed_reliably = matches!(
+        primary_lang,
+        LangGroup::Rust
+            | LangGroup::Ts
+            | LangGroup::Js
+            | LangGroup::Go
+            | LangGroup::Java
+            | LangGroup::C
+            | LangGroup::Cpp
+            | LangGroup::Python
+            | LangGroup::CSharp
+            | LangGroup::Kotlin
+            | LangGroup::Scala
+            | LangGroup::Swift
+            | LangGroup::Dart
+            | LangGroup::Php
+            | LangGroup::Ruby
+            | LangGroup::Lua
+            | LangGroup::Zig
+            | LangGroup::Solidity
+            | LangGroup::ObjC
+    );
+    if !lexed_reliably {
+        return false;
+    }
+    match rule.category {
+        Category::SecuritySecrets | Category::I18nTextPatterns => false,
+        Category::SuppressionsAllows => true,
+        _ => rule.lang_group != LangGroup::All,
     }
 }
 
@@ -258,20 +675,82 @@ pub fn sample_fingerprint(snippet: &str) -> String {
     sha256_hex(snippet.trim().as_bytes())
 }
 
-pub fn build_baseline(report: &ScanReport) -> BaselineFile {
-    let mut entries = Vec::new();
-    for rule in &report.triggered_rules {
-        for sample in &rule.samples {
-            entries.push(BaselineEntry {
-                rule_id: rule.id.to_ascii_uppercase(),
-                file: normalize_rel_path(&sample.file),
-                snippet_sha256: sample_fingerprint(&sample.snippet),
-            });
+impl BaselineEntry {
+    pub fn new(rule_id: &str, file: &str, snippet: &str) -> Self {
+        Self {
+            rule_id: rule_id.to_ascii_uppercase(),
+            file: normalize_rel_path(file),
+            snippet_sha256: sample_fingerprint(snippet),
         }
     }
+}
+
+/// Fast membership lookup over a baseline's entries.
+pub(crate) struct BaselineIndex(FxHashSet<(String, String, String)>);
+
+impl BaselineIndex {
+    pub fn new(baseline: &BaselineFile) -> Self {
+        Self(
+            baseline
+                .entries
+                .iter()
+                .map(|e| {
+                    (
+                        e.rule_id.to_ascii_uppercase(),
+                        normalize_rel_path(&e.file),
+                        e.snippet_sha256.to_ascii_lowercase(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    pub fn contains(&self, rule_id: &str, file: &str, snippet: &str) -> bool {
+        let entry = BaselineEntry::new(rule_id, file, snippet);
+        self.0
+            .contains(&(entry.rule_id, entry.file, entry.snippet_sha256))
+    }
+
+    /// Drops known samples from `rules`, adjusts counts, and returns how many were removed.
+    pub fn suppress(&self, rules: &mut Vec<TriggeredRule>) -> usize {
+        let mut suppressed = 0usize;
+        for rule in rules.iter_mut() {
+            let before = rule.samples.len();
+            let rule_id = &rule.id;
+            rule.samples
+                .retain(|s| !self.contains(rule_id, &s.file, &s.snippet));
+            let removed = before - rule.samples.len();
+            suppressed += removed;
+            rule.count = rule.count.saturating_sub(removed);
+        }
+        rules.retain(|r| r.count > 0);
+        suppressed
+    }
+}
+
+pub(crate) fn baseline_entries(
+    rules: &[TriggeredRule],
+) -> impl Iterator<Item = BaselineEntry> + '_ {
+    rules.iter().flat_map(|rule| {
+        rule.samples
+            .iter()
+            .map(|s| BaselineEntry::new(&rule.id, &s.file, &s.snippet))
+    })
+}
+
+/// Records every retained sample. Scan with `max_samples_per_rule: usize::MAX` first, otherwise
+/// matches beyond the sample cap are missing from the baseline.
+pub fn build_baseline(report: &ScanReport) -> BaselineFile {
     BaselineFile {
         version: 1,
-        entries,
+        entries: baseline_entries(&report.triggered_rules).collect(),
+    }
+}
+
+/// Trims samples for display after an uncapped scan; match counts are unaffected.
+pub fn cap_samples(rules: &mut [TriggeredRule], max_samples_per_rule: usize) {
+    for rule in rules {
+        rule.samples.truncate(max_samples_per_rule);
     }
 }
 
@@ -281,38 +760,8 @@ pub fn apply_baseline(report: &mut ScanReport, baseline: &BaselineFile) -> usize
     if baseline.entries.is_empty() {
         return 0;
     }
-    let known: FxHashSet<(String, String, String)> = baseline
-        .entries
-        .iter()
-        .map(|e| {
-            (
-                e.rule_id.to_ascii_uppercase(),
-                normalize_rel_path(&e.file),
-                e.snippet_sha256.to_ascii_lowercase(),
-            )
-        })
-        .collect();
-
-    let mut suppressed = 0usize;
-    for rule in &mut report.triggered_rules {
-        let rid = rule.id.to_ascii_uppercase();
-        let before = rule.samples.len();
-        rule.samples.retain(|sample| {
-            let key = (
-                rid.clone(),
-                normalize_rel_path(&sample.file),
-                sample_fingerprint(&sample.snippet),
-            );
-            !known.contains(&key)
-        });
-        let removed = before.saturating_sub(rule.samples.len());
-        if removed > 0 {
-            suppressed += removed;
-            rule.count = rule.count.saturating_sub(removed);
-        }
-    }
+    let suppressed = BaselineIndex::new(baseline).suppress(&mut report.triggered_rules);
     if suppressed > 0 {
-        report.triggered_rules.retain(|r| r.count > 0);
         recompute_report_totals(report);
     }
     suppressed
@@ -332,23 +781,18 @@ impl AuditEngine {
             FxHashMap::default();
 
         for (idx, rule) in rules.iter().enumerate() {
-            match rule.index_kind {
-                IndexKind::Word => {
-                    word_index
-                        .entry(rule.lang_group)
-                        .or_default()
-                        .entry(rule.index_key.clone())
-                        .or_default()
-                        .push(idx);
-                }
-                IndexKind::Substr => {
-                    substr_raw
-                        .entry(rule.lang_group)
-                        .or_default()
-                        .entry(rule.index_key.clone())
-                        .or_default()
-                        .push(idx);
-                }
+            for key in std::iter::once(&rule.index_key).chain(&rule.extra_index_keys) {
+                let (index, key) = match rule.index_kind {
+                    IndexKind::Word => (&mut word_index, key.clone()),
+                    // Matched against whitespace-free text, like `must_contain`.
+                    IndexKind::Substr => (&mut substr_raw, squeeze(key).into_owned()),
+                };
+                index
+                    .entry(rule.lang_group)
+                    .or_default()
+                    .entry(key)
+                    .or_default()
+                    .push(idx);
             }
         }
 
@@ -412,20 +856,33 @@ impl AuditEngine {
     /// compiled automata in memory so heap stays flat.
     pub fn validate_all(&self) -> ValidationSummary {
         let start = Instant::now();
-        let mut invalid = 0usize;
-        let mut errors = Vec::new();
-        for rule in &self.rules {
-            if let Err(err) = RegexCache::compile_rule(rule) {
-                invalid += 1;
-                if errors.len() < 15 {
-                    errors.push(format!("{}: {}", rule.id, err));
-                }
-            }
-        }
+        let workers = worker_count(0, self.rules.len());
+        let chunk_len = self.rules.len().div_ceil(workers).max(1);
+        let mut failures: Vec<String> = thread::scope(|scope| {
+            let handles: Vec<_> = self
+                .rules
+                .chunks(chunk_len)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .filter_map(|rule| {
+                                RegexCache::compile_rule(rule)
+                                    .err()
+                                    .map(|err| format!("{}: {err}", rule.id))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles.into_iter().flat_map(join_worker).collect()
+        });
+        let invalid = failures.len();
+        failures.truncate(15);
         ValidationSummary {
             total: self.rules.len(),
             invalid,
-            errors,
+            errors: failures,
             elapsed_ms: start.elapsed().as_millis(),
         }
     }
@@ -439,7 +896,7 @@ impl AuditEngine {
     ) -> Vec<TriggeredRule> {
         let mut state = ScanState::new(self.rules.len(), config.regex_cache_limit);
         let _matches = self.scan_buffer(virtual_path, content, config, &mut state);
-        let _finalized = state.finalize_pending_yaml_loads(config.max_samples_per_rule);
+        state.finish_samples(config.max_samples_per_rule);
 
         let mut triggered = Vec::new();
         for (idx, &count) in state.rule_hit_counts.iter().enumerate() {
@@ -457,7 +914,7 @@ impl AuditEngine {
                 case_insensitive: rule.case_insensitive,
                 message: rule.message.clone(),
                 count,
-                samples: state.rule_samples.remove(&idx).unwrap_or_default(),
+                samples: take_samples(&mut state.rule_samples, idx),
             });
         }
         triggered.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.id.cmp(&b.id)));
@@ -471,7 +928,7 @@ impl AuditEngine {
         config: &ScanConfig,
         state: &mut ScanState,
     ) -> usize {
-        let lang_groups = classify_file(rel_path);
+        let lang_groups = classify_source(rel_path, content);
         let primary_lang = lang_groups.first().copied().unwrap_or(LangGroup::All);
         if !config.lang_filter.is_empty()
             && !lang_groups.iter().any(|lg| config.lang_filter.contains(lg))
@@ -489,6 +946,8 @@ impl AuditEngine {
             );
         }
         let word_tokens = extract_word_tokens(&lower_content);
+        let squeezed_content = squeeze(&lower_content);
+        let squeezed_bytes = squeezed_content.as_bytes();
 
         state.candidate_rules.clear();
         for &lg in &lang_groups {
@@ -501,7 +960,7 @@ impl AuditEngine {
             }
             if let Some(sub_idx) = self.substr_index.get(&lg) {
                 state.seen_sub_pats.clear();
-                for m in sub_idx.ac.find_overlapping_iter(lower_bytes) {
+                for m in sub_idx.ac.find_overlapping_iter(squeezed_bytes) {
                     let pid = m.pattern().as_usize();
                     if state.seen_sub_pats.insert(pid) {
                         state
@@ -515,12 +974,16 @@ impl AuditEngine {
         if state.candidate_rules.is_empty() {
             return 0;
         }
+        // A rule with several index keys can be collected more than once.
+        state.candidate_rules.sort_unstable();
+        state.candidate_rules.dedup();
 
         // Memoize file-level `must_contain` lookups so shared literals are scanned once per file.
         let mut must_contain_memo: FxHashMap<&str, bool> = FxHashMap::default();
         let mut file_lines_opt: Option<PreparedFileLines<'_>> = None;
         let mut rust_test_flags_opt: Option<Vec<bool>> = None;
-        let mut file_matches = 0usize;
+        let mut contexts_opt: Option<Vec<LineContext>> = None;
+        let mut hits: Vec<Hit> = Vec::new();
 
         for idx_pos in 0..state.candidate_rules.len() {
             let rule_idx = state.candidate_rules[idx_pos];
@@ -530,11 +993,13 @@ impl AuditEngine {
             }
             state.candidate_rule_checks += 1;
 
-            if !rule.must_contain.is_empty() {
-                let mc = rule.must_contain.as_str();
+            let must_contain = squeeze(&rule.must_contain);
+            if !must_contain.is_empty() {
                 let found = *must_contain_memo
-                    .entry(mc)
-                    .or_insert_with(|| memmem::find(lower_bytes, mc.as_bytes()).is_some());
+                    .entry(rule.must_contain.as_str())
+                    .or_insert_with(|| {
+                        memmem::find(squeezed_bytes, must_contain.as_bytes()).is_some()
+                    });
                 if !found {
                     continue;
                 }
@@ -542,22 +1007,19 @@ impl AuditEngine {
 
             let prepared = file_lines_opt.get_or_insert_with(|| {
                 let raw_lines: Vec<&str> = content.lines().collect();
-                let lower_lines: Vec<&str> = lower_content.lines().collect();
-                let (comment_flags, stripped) =
+                let (comment_flags, code_lines) =
                     compute_comment_flags_and_code(&raw_lines, primary_lang);
-                let code_lines: Vec<String> =
-                    stripped.into_iter().map(|c| c.into_owned()).collect();
                 let inline_sups = parse_inline_suppressions(&raw_lines);
                 PreparedFileLines {
                     raw_lines,
-                    lower_lines,
+                    squeezed_lines: lower_content.lines().map(squeeze).collect(),
                     comment_flags,
                     code_lines,
                     inline_sups,
                 }
             });
             let file_lines = &prepared.raw_lines;
-            let file_lower_lines = &prepared.lower_lines;
+            let squeezed_lines = &prepared.squeezed_lines;
             let comment_flags = &prepared.comment_flags;
             let code_lines = &prepared.code_lines;
             let inline_sups = &prepared.inline_sups;
@@ -567,15 +1029,25 @@ impl AuditEngine {
             };
             state.regex_executions += 1;
 
-            let skip_rust_tests = primary_lang == LangGroup::Rust
-                && matches!(rule.id.as_str(), "LOG-CORE-020" | "PERF-CORE-023");
-            let rust_test_flags = if skip_rust_tests {
-                Some(rust_test_flags_opt.get_or_insert_with(|| compute_rust_test_flags(file_lines)))
+            let rust_test_flags = if primary_lang == LangGroup::Rust && skips_rust_tests(rule) {
+                Some(rust_test_flags_opt.get_or_insert_with(|| {
+                    if is_rust_test_path(rel_path) {
+                        vec![true; file_lines.len()]
+                    } else {
+                        compute_rust_test_flags(file_lines)
+                    }
+                }))
             } else {
                 None
             };
+            let requirement = context_requirement(&rule.id);
+            let contexts = requirement.map(|_| {
+                &*contexts_opt.get_or_insert_with(|| line_contexts(code_lines, primary_lang))
+            });
 
-            let line_count = file_lines.len().min(file_lower_lines.len());
+            let ignore_literals = ignores_string_literals(rule, primary_lang);
+            let join = join_mode(&rule.id);
+            let line_count = file_lines.len().min(squeezed_lines.len());
             for line_idx in 0..line_count {
                 if rule.scope == LineScope::CodeOnly && comment_flags[line_idx] {
                     continue;
@@ -589,81 +1061,232 @@ impl AuditEngine {
                 if line.is_empty() || line.len() > config.max_line_length {
                     continue;
                 }
+                let has_must = must_contain.is_empty()
+                    || memmem::find(squeezed_lines[line_idx].as_bytes(), must_contain.as_bytes())
+                        .is_some();
+                if !has_must && join.is_none() {
+                    continue;
+                }
+                let lexed = &code_lines[line_idx];
                 let target_line = if rule.scope == LineScope::CodeOnly {
-                    code_lines[line_idx].as_str()
+                    lexed.code.as_ref()
                 } else {
                     line
                 };
                 if target_line.trim().is_empty() {
                     continue;
                 }
-                let target_lower_owned;
-                let lower_line = if target_line.len() == line.len() {
-                    file_lower_lines[line_idx].as_bytes()
-                } else {
-                    target_lower_owned = target_line.to_lowercase();
-                    target_lower_owned.as_bytes()
-                };
-                if !rule.must_contain.is_empty()
-                    && memmem::find(lower_line, rule.must_contain.as_bytes()).is_none()
-                {
-                    continue;
-                }
-                if !rule.exclude_substrings.is_empty()
-                    && rule
-                        .exclude_substrings
-                        .iter()
-                        .any(|ex| memmem::find(lower_line, ex.as_bytes()).is_some())
-                {
-                    continue;
-                }
 
-                if re.is_match(target_line.as_bytes()) {
-                    if rule.id == "PERF-CORE-027" && python_call_has_timeout(file_lines, line_idx) {
-                        continue;
+                // Offsets into the raw line only line up when the code view is a prefix of it.
+                let check_literals =
+                    ignore_literals && target_line.starts_with(lexed.code.as_ref());
+                let accepts = |text: &str, start: usize, end: usize| {
+                    if check_literals && lexed.is_literal_at(start) {
+                        return false;
                     }
-                    if rule.id == "LOG-CORE-026" && !is_python_tuple_assert(target_line) {
-                        continue;
-                    }
-                    if rule.id == "LOG-CORE-003"
-                        && js_loop_only_uses_prev_index(file_lines, line_idx, target_line)
-                    {
-                        continue;
-                    }
-                    if inline_sups
-                        .get(&line_idx)
-                        .is_some_and(|s| s.suppresses(&rule.id, rule.category))
-                    {
-                        state.suppressed_inline_count += 1;
-                        continue;
-                    }
-                    if rule.id == "SEC-CORE-026" {
-                        if let Some(loader_name) = extract_yaml_loader_name(target_line) {
-                            state.pending_yaml_loads.push(PendingYamlLoad {
-                                rule_idx,
-                                rel_path: rel_path.to_string(),
-                                line: line_idx + 1,
-                                loader_name,
-                                snippet: truncate_utf8(line.trim(), 140),
-                            });
-                            continue;
+                    if let (Some(requirement), Some(contexts)) = (requirement, contexts) {
+                        if !requirement.is_met(contexts[line_idx], &text[..start]) {
+                            return false;
                         }
                     }
-                    state.rule_hit_counts[rule_idx] += 1;
-                    file_matches += 1;
-                    let samples = state.rule_samples.entry(rule_idx).or_default();
-                    if samples.len() < config.max_samples_per_rule {
-                        samples.push(MatchSample {
-                            file: rel_path.to_string(),
-                            line: line_idx + 1,
-                            snippet: truncate_utf8(line.trim(), 140),
-                        });
+                    !is_known_safe(rule, rel_path, code_lines, line_idx, text, start..end)
+                };
+
+                let mut found = None;
+                if has_must && !is_excluded(rule, target_line) {
+                    found = re
+                        .find_iter(target_line.as_bytes())
+                        .map(|m| (m.start(), m.end()))
+                        .find(|&(start, end)| accepts(target_line, start, end));
+                }
+                if let (None, Some(join)) = (found, join) {
+                    let starts_here = std::iter::once(&rule.index_key)
+                        .chain(&rule.extra_index_keys)
+                        .any(|k| squeezed_lines[line_idx].contains(squeeze(k).as_ref()));
+                    let joined = if starts_here {
+                        join_lines(code_lines, line_idx, join)
+                    } else {
+                        None
+                    };
+                    if let Some(joined) = joined.filter(|j| !is_excluded(rule, j)) {
+                        let first_len = target_line.trim_end().len();
+                        found = re
+                            .find_iter(joined.as_bytes())
+                            .map(|m| (m.start(), m.end()))
+                            .find(|&(start, end)| {
+                                start < first_len && end > first_len && accepts(&joined, start, end)
+                            });
                     }
                 }
+                let Some((start, end)) = found else {
+                    continue;
+                };
+                if rule.id == "PERF-CORE-027" && python_call_has_timeout(file_lines, line_idx) {
+                    continue;
+                }
+                if rule.id == "LOG-CORE-026" && !is_python_tuple_assert(target_line) {
+                    continue;
+                }
+                if matches!(rule.id.as_str(), "LOG-CORE-003" | "LOG-EXT-023")
+                    && js_loop_only_uses_prev_index(file_lines, line_idx, target_line)
+                {
+                    continue;
+                }
+                hits.push(Hit {
+                    rule_idx,
+                    line_idx,
+                    start,
+                    end,
+                    suppressed: inline_sups
+                        .get(&line_idx)
+                        .is_some_and(|s| s.suppresses(&rule.id, rule.category)),
+                    yaml_loader: (rule.id == "SEC-CORE-026")
+                        .then(|| extract_yaml_loader_name(target_line))
+                        .flatten(),
+                });
+            }
+        }
+
+        let mut file_matches = 0usize;
+        for hit in self.without_duplicates(hits) {
+            if hit.suppressed {
+                state.suppressed_inline_count += 1;
+                continue;
+            }
+            let Some(prepared) = &file_lines_opt else {
+                break;
+            };
+            let sample = OrderedSample {
+                file_idx: state.file_idx,
+                sample: MatchSample {
+                    file: rel_path.to_string(),
+                    line: hit.line_idx + 1,
+                    snippet: truncate_utf8(prepared.raw_lines[hit.line_idx].trim(), 140),
+                },
+            };
+            if let Some(loader_name) = hit.yaml_loader {
+                state.pending_yaml_loads.push(PendingYamlLoad {
+                    rule_idx: hit.rule_idx,
+                    loader_name,
+                    sample,
+                });
+                continue;
+            }
+            state.rule_hit_counts[hit.rule_idx] += 1;
+            file_matches += 1;
+            let samples = state.rule_samples.entry(hit.rule_idx).or_default();
+            if samples.len() < config.max_samples_per_rule {
+                samples.push(sample);
             }
         }
 
         file_matches
+    }
+
+    /// Drops findings that report the same problem as a better one on the same line: a generated
+    /// rule covering the same text as another rule of its category, or the second of two core
+    /// rules known to describe one issue. Security findings are always kept.
+    fn without_duplicates(&self, mut hits: Vec<Hit>) -> Vec<Hit> {
+        let rank = |h: &Hit| {
+            let rule = &self.rules[h.rule_idx];
+            (
+                rule.severity,
+                rule.category != Category::SecuritySecrets,
+                rule.tier == Tier::Expanded,
+                h.rule_idx,
+            )
+        };
+        hits.sort_by_key(|h| (h.line_idx, rank(h)));
+        let mut kept: Vec<Hit> = Vec::with_capacity(hits.len());
+        let mut line_start = 0usize;
+        for hit in hits {
+            if kept.last().is_some_and(|k| k.line_idx != hit.line_idx) {
+                line_start = kept.len();
+            }
+            let rule = &self.rules[hit.rule_idx];
+            let duplicate = kept[line_start..].iter().any(|k| {
+                let other = &self.rules[k.rule_idx];
+                if SAME_ISSUE.iter().any(|&(a, b)| {
+                    (a == other.id && b == rule.id) || (b == other.id && a == rule.id)
+                }) {
+                    return true;
+                }
+                rule.tier == Tier::Expanded
+                    && rule.category == other.category
+                    && rule.category != Category::SecuritySecrets
+                    && rule.scope == other.scope
+                    && k.covers_most_of(&hit)
+            });
+            if !duplicate {
+                kept.push(hit);
+            }
+        }
+        kept
+    }
+
+    fn scan_file(
+        &self,
+        rel_path: &str,
+        abs_path: &Path,
+        canonical_root: Option<&Path>,
+        config: &ScanConfig,
+        worker: &mut ScanWorker,
+    ) {
+        if let Some(canon_root) = canonical_root {
+            if !is_path_within_canonical_root(canon_root, abs_path) {
+                return;
+            }
+        }
+        let Ok(meta) = fs::metadata(abs_path) else {
+            return;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            return;
+        }
+        if meta.len() > config.max_file_bytes {
+            worker.skipped_large_files += 1;
+            return;
+        }
+        let Ok(bytes) = fs::read(abs_path) else {
+            return;
+        };
+        let content = match decode_source_bytes(&bytes) {
+            Ok(text) => text,
+            Err(SkipReason::Binary) => {
+                worker.skipped_binary_files += 1;
+                return;
+            }
+            Err(SkipReason::NonUtf8) => {
+                worker.skipped_non_utf8_files += 1;
+                return;
+            }
+        };
+
+        let lang_groups = classify_source(rel_path, &content);
+        if !config.lang_filter.is_empty()
+            && !lang_groups.iter().any(|lg| config.lang_filter.contains(lg))
+        {
+            return;
+        }
+
+        worker.scanned_files += 1;
+        let primary_lang = lang_groups
+            .first()
+            .copied()
+            .unwrap_or(LangGroup::All)
+            .as_str();
+        *worker
+            .lang_file_counts
+            .entry(primary_lang.to_string())
+            .or_insert(0) += 1;
+
+        let matches = self.scan_buffer(rel_path, &content, config, &mut worker.state);
+        if matches > 0 {
+            *worker
+                .lang_match_counts
+                .entry(primary_lang.to_string())
+                .or_insert(0) += matches;
+        }
     }
 
     pub fn scan_directory(&self, root: &Path, config: &ScanConfig) -> ScanReport {
@@ -685,75 +1308,58 @@ impl AuditEngine {
                 .map(|p| normalize_canonical_path(&p))
         };
 
-        let mut state = ScanState::new(self.rules.len(), config.regex_cache_limit);
-
-        let mut lang_file_counts: BTreeMap<String, usize> = BTreeMap::new();
-        let mut lang_match_counts: BTreeMap<String, usize> = BTreeMap::new();
-        let mut scanned_files = 0usize;
-        let mut skipped_large_files = 0usize;
-        let mut skipped_binary_files = 0usize;
-        let mut skipped_non_utf8_files = 0usize;
-
-        for rel_path in &files {
-            let abs_path = if is_single_file {
-                root.to_path_buf()
-            } else {
-                root.join(rel_path)
-            };
-            if let Some(ref canon_root) = canonical_root {
-                if !is_path_within_canonical_root(canon_root, &abs_path) {
-                    continue;
+        let workers = worker_count(config.threads, files.len());
+        // Split the cache budget so the total number of cached regexes stays bounded by the config.
+        let cache_limit = config.regex_cache_limit.div_ceil(workers);
+        let next_file = AtomicUsize::new(0);
+        let run_worker = || {
+            let mut worker = ScanWorker::new(self.rules.len(), cache_limit);
+            loop {
+                let idx = next_file.fetch_add(1, Ordering::Relaxed);
+                let Some(rel_path) = files.get(idx) else {
+                    return worker;
+                };
+                let abs_path = if is_single_file {
+                    root.to_path_buf()
+                } else {
+                    root.join(rel_path)
+                };
+                worker.state.file_idx = idx;
+                self.scan_file(
+                    rel_path,
+                    &abs_path,
+                    canonical_root.as_deref(),
+                    config,
+                    &mut worker,
+                );
+            }
+        };
+        let merged = if workers == 1 {
+            run_worker()
+        } else {
+            thread::scope(|scope| {
+                let handles: Vec<_> = (0..workers).map(|_| scope.spawn(run_worker)).collect();
+                let mut results = handles.into_iter().map(join_worker);
+                let mut merged = results
+                    .next()
+                    .unwrap_or_else(|| ScanWorker::new(self.rules.len(), cache_limit));
+                for worker in results {
+                    merged.merge(worker);
                 }
-            }
-            let Ok(meta) = fs::metadata(&abs_path) else {
-                continue;
-            };
-            if !meta.is_file() || meta.len() == 0 {
-                continue;
-            }
-            if meta.len() > config.max_file_bytes {
-                skipped_large_files += 1;
-                continue;
-            }
+                merged
+            })
+        };
+        let ScanWorker {
+            mut state,
+            lang_file_counts,
+            mut lang_match_counts,
+            scanned_files,
+            skipped_large_files,
+            skipped_binary_files,
+            skipped_non_utf8_files,
+        } = merged;
 
-            let Ok(bytes) = fs::read(&abs_path) else {
-                continue;
-            };
-            let content = match decode_source_bytes(&bytes) {
-                Ok(text) => text,
-                Err(SkipReason::Binary) => {
-                    skipped_binary_files += 1;
-                    continue;
-                }
-                Err(SkipReason::NonUtf8) => {
-                    skipped_non_utf8_files += 1;
-                    continue;
-                }
-            };
-
-            let lang_groups = classify_file(rel_path);
-            if !config.lang_filter.is_empty()
-                && !lang_groups.iter().any(|lg| config.lang_filter.contains(lg))
-            {
-                continue;
-            }
-
-            scanned_files += 1;
-            let primary_lang = lang_groups
-                .first()
-                .copied()
-                .unwrap_or(LangGroup::All)
-                .as_str()
-                .to_string();
-            *lang_file_counts.entry(primary_lang.clone()).or_insert(0) += 1;
-
-            let matches = self.scan_buffer(rel_path, &content, config, &mut state);
-            if matches > 0 {
-                *lang_match_counts.entry(primary_lang).or_insert(0) += matches;
-            }
-        }
-
-        let finalized_yaml = state.finalize_pending_yaml_loads(config.max_samples_per_rule);
+        let finalized_yaml = state.finish_samples(config.max_samples_per_rule);
         if finalized_yaml > 0 {
             *lang_match_counts.entry("python".to_string()).or_insert(0) += finalized_yaml;
         }
@@ -816,7 +1422,7 @@ impl AuditEngine {
                 case_insensitive: rule.case_insensitive,
                 message: rule.message.clone(),
                 count,
-                samples: state.rule_samples.remove(&idx).unwrap_or_default(),
+                samples: take_samples(&mut state.rule_samples, idx),
             });
         }
 
@@ -1429,6 +2035,7 @@ fn read_peak_rss_mb() -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::classify_file;
     use crate::lang::{parse_git_ls_files_z, parse_ignore_content};
     use crate::model::{TierFilter, TARGET_PER_CATEGORY};
     use crate::rules::{build_rules, BuildOptions};
@@ -1807,6 +2414,124 @@ let bad = reqwest::Client::builder().danger_accept_invalid_certs(true);
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn core_engine() -> AuditEngine {
+        AuditEngine::new(
+            build_rules(&BuildOptions {
+                category: None,
+                tier: TierFilter::Core,
+                custom_rules_path: None,
+            })
+            .rules,
+        )
+    }
+
+    fn hits(engine: &AuditEngine, path: &str, code: &str, rule_id: &str) -> usize {
+        engine
+            .scan_text(path, code, &ScanConfig::default())
+            .iter()
+            .find(|r| r.id == rule_id)
+            .map_or(0, |r| r.count)
+    }
+
+    #[test]
+    fn code_rules_ignore_string_literals_but_secret_rules_do_not() {
+        let engine = core_engine();
+        let unwrap = "LOG-CORE-020";
+        assert_eq!(hits(&engine, "a.rs", "let s = \"x.unwrap()\";", unwrap), 0);
+        assert_eq!(
+            hits(&engine, "a.rs", "let s = \"q\"; x.unwrap();", unwrap),
+            1
+        );
+        assert_eq!(
+            hits(&engine, "a.rs", "f(\"x.unwrap()\", y.unwrap());", unwrap),
+            1
+        );
+        // Rust strings may span lines; code after the closing quote is still code.
+        let multi = "let s = \"one\n x.unwrap()\n\"; y.unwrap();";
+        assert_eq!(hits(&engine, "a.rs", multi, unwrap), 1);
+        let raw = "let s = r#\"\n x.unwrap()\n\"#;\ny.unwrap();";
+        assert_eq!(hits(&engine, "a.rs", raw, unwrap), 1);
+        // A quote inside a JS regex literal must not hide the rest of the line.
+        let js = "if (/[\"]/.test(v)) eval(v);";
+        assert_eq!(hits(&engine, "a.js", js, "SEC-CORE-001"), 1);
+        let key = "const k = \"AKIAZ7Q2MN4KXWVB3TPL\";";
+        assert_eq!(hits(&engine, "a.js", key, "SEC-CORE-017"), 1);
+    }
+
+    #[test]
+    fn parallel_scan_matches_sequential_scan() {
+        let dir = make_temp_dir("parallel");
+        for i in 0..40 {
+            let body = format!("pub fn f{i}() {{ Some({i}).unwrap(); let _ = g(); }}\n").repeat(3);
+            fs::write(dir.join(format!("f{i:02}.rs")), body).unwrap();
+            fs::write(
+                dir.join(format!("p{i:02}.py")),
+                "import yaml\nyaml.load(x, Loader=Custom)\n",
+            )
+            .unwrap();
+        }
+        let engine = core_engine();
+        let scan = |threads| {
+            let mut report = engine.scan_directory(
+                &dir,
+                &ScanConfig {
+                    threads,
+                    ..Default::default()
+                },
+            );
+            report.meta.elapsed_ms = 0;
+            report.meta.peak_rss_mb = None;
+            serde_json::to_value(report).unwrap()
+        };
+        let sequential = scan(1);
+        assert!(sequential["total_matches"].as_u64().unwrap() >= 160);
+        assert_eq!(sequential, scan(8));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn baseline_covers_matches_beyond_the_sample_cap() {
+        let dir = make_temp_dir("baseline_cap");
+        let body: String = (0..12)
+            .map(|i| format!("pub fn f{i}() -> i32 {{ Some({i}).unwrap() }}\n"))
+            .collect();
+        fs::write(dir.join("many.rs"), &body).unwrap();
+        let engine = core_engine();
+        let uncapped = ScanConfig {
+            max_samples_per_rule: usize::MAX,
+            ..Default::default()
+        };
+        let baseline = build_baseline(&engine.scan_directory(&dir, &uncapped));
+
+        let mut same = engine.scan_directory(&dir, &uncapped);
+        apply_baseline(&mut same, &baseline);
+        assert_eq!(same.total_matches, 0);
+
+        fs::write(dir.join("new.rs"), "fn n() { q.unwrap(); }\n").unwrap();
+        let mut changed = engine.scan_directory(&dir, &uncapped);
+        apply_baseline(&mut changed, &baseline);
+        assert_eq!(changed.total_matches, 1);
+        assert_eq!(changed.triggered_rules[0].samples[0].file, "new.rs");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_discovery_includes_untracked_but_not_ignored_files() {
+        let dir = make_temp_dir("untracked");
+        let git_ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        if git_ok {
+            fs::write(dir.join(".gitignore"), "ignored.js\n").unwrap();
+            fs::write(dir.join("ignored.js"), "x\n").unwrap();
+            fs::write(dir.join("fresh.js"), "x\n").unwrap();
+            assert_eq!(discover_files(&dir, true, &[]), [".gitignore", "fresh.js"]);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn lru_regex_cache_evicts_least_recently_used() {
         let built = build_rules(&BuildOptions {
@@ -1841,10 +2566,10 @@ let bad = reqwest::Client::builder().danger_accept_invalid_certs(true);
             LangGroup::Ts,
         );
         assert!(!flags[0]);
-        assert!(!stripped[0].contains("as any"));
+        assert!(!stripped[0].code.contains("as any"));
         assert!(flags[1]);
         assert!(!flags[2]);
-        assert!(!stripped[2].contains("as any"));
+        assert!(!stripped[2].code.contains("as any"));
 
         // Rust raw string containing braces inside #[cfg(all(test, ...))] does not desync test flags.
         let rs_lines = [

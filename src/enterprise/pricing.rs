@@ -5,86 +5,83 @@ pub const MICRO_USD_PER_USD: u64 = 1_000_000;
 const BPS_DENOM: u128 = 10_000;
 const CATEGORY_SURCHARGE_MICRO_USD: u64 = 5_000;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum Currency {
-    #[default]
-    Usd,
-    Eur,
-    Gbp,
-    Cad,
-    Aud,
-    Jpy,
+macro_rules! currencies {
+    ($($variant:ident $code:literal $stripe:literal $symbol:literal),+ $(,)?) => {
+        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "UPPERCASE")]
+        pub enum Currency {
+            #[default]
+            $($variant),+
+        }
+
+        impl Currency {
+            pub const ALL: &'static [Currency] = &[$(Currency::$variant),+];
+
+            pub fn code(&self) -> &'static str {
+                match self { $(Self::$variant => $code),+ }
+            }
+
+            pub fn stripe_code(&self) -> &'static str {
+                match self { $(Self::$variant => $stripe),+ }
+            }
+
+            pub fn symbol(&self) -> &'static str {
+                match self { $(Self::$variant => $symbol),+ }
+            }
+        }
+    };
+}
+
+currencies! {
+    Usd "USD" "usd" "$",
+    Eur "EUR" "eur" "€",
+    Gbp "GBP" "gbp" "£",
+    Cad "CAD" "cad" "CA$",
+    Aud "AUD" "aud" "A$",
+    Jpy "JPY" "jpy" "¥",
+    Zar "ZAR" "zar" "R",
+    Nzd "NZD" "nzd" "NZ$",
+    Chf "CHF" "chf" "CHF ",
+    Sek "SEK" "sek" "SEK ",
+    Nok "NOK" "nok" "NOK ",
+    Dkk "DKK" "dkk" "DKK ",
+    Pln "PLN" "pln" "PLN ",
+    Inr "INR" "inr" "₹",
+    Sgd "SGD" "sgd" "S$",
+    Hkd "HKD" "hkd" "HK$",
+    Brl "BRL" "brl" "R$",
+    Mxn "MXN" "mxn" "MX$",
+    Krw "KRW" "krw" "₩",
 }
 
 impl Currency {
-    pub const ALL: [Currency; 6] = [
-        Currency::Usd,
-        Currency::Eur,
-        Currency::Gbp,
-        Currency::Cad,
-        Currency::Aud,
-        Currency::Jpy,
-    ];
-
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_uppercase().as_str() {
-            "USD" => Some(Self::Usd),
-            "EUR" => Some(Self::Eur),
-            "GBP" => Some(Self::Gbp),
-            "CAD" => Some(Self::Cad),
-            "AUD" => Some(Self::Aud),
-            "JPY" => Some(Self::Jpy),
-            _ => None,
-        }
+        let code = s.trim();
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|c| c.code().eq_ignore_ascii_case(code))
     }
 
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::Usd => "USD",
-            Self::Eur => "EUR",
-            Self::Gbp => "GBP",
-            Self::Cad => "CAD",
-            Self::Aud => "AUD",
-            Self::Jpy => "JPY",
-        }
-    }
-
-    pub fn stripe_code(&self) -> &'static str {
-        match self {
-            Self::Usd => "usd",
-            Self::Eur => "eur",
-            Self::Gbp => "gbp",
-            Self::Cad => "cad",
-            Self::Aud => "aud",
-            Self::Jpy => "jpy",
-        }
-    }
-
-    pub fn symbol(&self) -> &'static str {
-        match self {
-            Self::Usd => "$",
-            Self::Eur => "€",
-            Self::Gbp => "£",
-            Self::Cad => "CA$",
-            Self::Aud => "A$",
-            Self::Jpy => "¥",
-        }
+    /// Comma-separated codes for help and error messages.
+    pub fn code_list() -> String {
+        let codes: Vec<&str> = Self::ALL.iter().map(|c| c.code()).collect();
+        codes.join(", ")
     }
 
     pub fn minor_unit_decimals(&self) -> u32 {
         match self {
-            Self::Jpy => 0,
-            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => 2,
+            Self::Jpy | Self::Krw => 0,
+            _ => 2,
         }
     }
 
     /// Number of internal micro-units per 1 payment-gateway minor unit (e.g., 10_000 µUSD = 1 cent).
     pub fn micro_units_per_minor(&self) -> u64 {
-        match self {
-            Self::Jpy => 1_000_000,
-            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => 10_000,
+        match self.minor_unit_decimals() {
+            0 => 1_000_000,
+            _ => 10_000,
         }
     }
 
@@ -92,17 +89,18 @@ impl Currency {
     pub fn min_topup_micro(&self) -> u64 {
         match self {
             Self::Jpy => 500 * MICRO_USD_PER_USD,
-            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => 5 * MICRO_USD_PER_USD,
+            _ => 5 * MICRO_USD_PER_USD,
         }
     }
 
     /// Minimum direct card charge supported by payment processors (e.g., $0.50 USD / ¥50 JPY).
     /// Sub-cent/sub-minimum operations (such as $0.002 snippet scans) must use a prepaid wallet
-    /// or round up to this minimum for direct checkout.
+    /// or round up to this minimum for direct checkout. Checkout also enforces the equivalent of
+    /// $0.50 at the configured exchange rate, which is what governs weaker currencies.
     pub fn min_direct_charge_micro(&self) -> u64 {
         match self {
             Self::Jpy => 50 * MICRO_USD_PER_USD,
-            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => 500_000,
+            _ => 500_000,
         }
     }
 
@@ -110,9 +108,7 @@ impl Currency {
     pub fn max_topup_micro(&self) -> u64 {
         match self {
             Self::Jpy => 15_000_000 * MICRO_USD_PER_USD,
-            Self::Usd | Self::Eur | Self::Gbp | Self::Cad | Self::Aud => {
-                100_000 * MICRO_USD_PER_USD
-            }
+            _ => 100_000 * MICRO_USD_PER_USD,
         }
     }
 }
@@ -176,6 +172,73 @@ pub fn gateway_minor_units_to_micro(minor: u64, currency: Currency) -> Result<u6
     minor
         .checked_mul(currency.micro_units_per_minor())
         .ok_or_else(|| "gateway minor unit conversion overflow".to_string())
+}
+
+/// Operator-configured billing defaults. All prices are defined in USD, so any other currency can
+/// only be charged once the operator supplies an exchange rate for it.
+#[derive(Debug, Clone, Default)]
+pub struct BillingDefaults {
+    /// Currency assigned to newly created tenants.
+    pub currency: Currency,
+    /// Tax settings assigned to newly created tenants.
+    pub tax: TaxConfig,
+    /// Units of each currency per 1 USD, in millionths (`EUR=0.92` is `920_000`).
+    pub fx_rates: Vec<(Currency, u64)>,
+}
+
+impl BillingDefaults {
+    pub fn validate(&self) -> Result<(), String> {
+        for (currency, rate) in &self.fx_rates {
+            if *currency == Currency::Usd {
+                return Err("USD is the base currency and cannot have an FX rate".to_string());
+            }
+            if *rate == 0 {
+                return Err(format!("FX rate for {currency} must be greater than 0"));
+            }
+        }
+        if self.tax.rate_bps > 10_000 {
+            return Err("tax rate_bps must be <= 10000 (100%)".to_string());
+        }
+        self.convert_from_usd(0, self.currency).map(|_| ())
+    }
+
+    /// Converts micro-USD to micro-units of `currency`, rounding up. Fails closed without a rate:
+    /// treating amounts as 1:1 would sell $500 of credit for 500 yen.
+    pub fn convert_from_usd(&self, micro_usd: u64, currency: Currency) -> Result<u64, String> {
+        if currency == Currency::Usd {
+            return Ok(micro_usd);
+        }
+        let rate = self
+            .fx_rates
+            .iter()
+            .rev()
+            .find(|(c, _)| *c == currency)
+            .map(|(_, rate)| *rate)
+            .ok_or_else(|| {
+                format!(
+                    "{currency} payments are not enabled: the server has no exchange rate (start it with --fx-rate {currency}=<rate per USD>)"
+                )
+            })?;
+        let scaled = (micro_usd as u128 * rate as u128).div_ceil(MICRO_USD_PER_USD as u128);
+        u64::try_from(scaled).map_err(|_| "currency conversion overflow".to_string())
+    }
+}
+
+/// Parses `EUR=0.92` (units of the currency per 1 USD) without floating point.
+pub fn parse_fx_rate(raw: &str) -> Result<(Currency, u64), String> {
+    let (code, rate) = raw
+        .split_once('=')
+        .ok_or_else(|| format!("invalid FX rate '{raw}' (expected e.g. EUR=0.92)"))?;
+    let currency =
+        Currency::from_str(code).ok_or_else(|| format!("unsupported FX currency '{code}'"))?;
+    let micro = parse_usd_to_micro_usd(rate)
+        .map_err(|_| format!("invalid FX rate '{raw}' (expected e.g. EUR=0.92)"))?;
+    if currency == Currency::Usd || micro == 0 {
+        return Err(format!(
+            "invalid FX rate '{raw}': needs a non-USD currency and a rate above 0"
+        ));
+    }
+    Ok((currency, micro))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -851,6 +914,31 @@ mod tests {
             Some(ScanOperation::McpReport)
         );
         assert_eq!(ScanOperation::from_str("unknown"), None);
+    }
+
+    #[test]
+    fn fx_conversion_rounds_up_and_fails_closed() {
+        assert_eq!(parse_fx_rate("eur=0.92").unwrap(), (Currency::Eur, 920_000));
+        for bad in ["EUR", "EUR=0", "EUR=-1", "USD=1", "XYZ=2", "EUR=abc"] {
+            assert!(parse_fx_rate(bad).is_err(), "{bad}");
+        }
+        let billing = BillingDefaults {
+            fx_rates: vec![(Currency::Eur, 920_000)],
+            ..Default::default()
+        };
+        assert_eq!(billing.convert_from_usd(5, Currency::Usd), Ok(5));
+        assert_eq!(billing.convert_from_usd(1, Currency::Eur), Ok(1));
+        assert_eq!(
+            billing.convert_from_usd(10_000_000, Currency::Eur),
+            Ok(9_200_000)
+        );
+        assert!(billing.convert_from_usd(1, Currency::Jpy).is_err());
+        assert!(BillingDefaults {
+            currency: Currency::Jpy,
+            ..billing
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]

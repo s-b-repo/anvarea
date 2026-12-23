@@ -2,7 +2,7 @@ use crate::anti_re::collect_telemetry;
 use crate::crypto::{ed25519_keypair_from_seed, hex_decode};
 use crate::engine::{filter_scan_report, AuditEngine};
 use crate::enterprise::client::{
-    verify_scan_receipt, ClientConfig, EnterpriseClient, SignedScanReceipt,
+    verify_scan_receipt, ClientConfig, CurrencyChoice, EnterpriseClient, SignedScanReceipt,
 };
 use crate::enterprise::pricing::{
     estimate_scan_quote, format_micro_usd, parse_usd_to_micro_usd, pricing_catalog, Currency,
@@ -566,6 +566,7 @@ impl McpServer {
     }
 
     fn tool_definitions() -> Value {
+        let currency_codes: Vec<&str> = Currency::ALL.iter().map(|c| c.code()).collect();
         let mut tools = match json!([
             {
                 "name": "scan_directory",
@@ -861,7 +862,7 @@ impl McpServer {
                     "properties": {
                         "amount_usd": { "type": "string", "description": "Top-up amount in decimal major units (e.g. \"25.00\"), mutually exclusive with conflicting amount_micro_usd" },
                         "amount_micro_usd": { "type": "integer", "description": "Top-up amount in integer micro-units (1 USD = 1_000_000)" },
-                        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"], "description": "Checkout currency (default: USD)" },
+                        "currency": { "type": "string", "enum": currency_codes, "description": "Currency to charge (default: based on the local time zone when the server has a rate for it, else the tenant's currency). Amounts are always given in USD; other currencies need a server-side exchange rate." },
                         "success_url": { "type": "string", "description": "Optional http(s) redirect URL on payment success" },
                         "cancel_url": { "type": "string", "description": "Optional http(s) redirect URL on payment cancel" },
                         "idempotency_key": { "type": "string", "description": "Optional Idempotency-Key (<= 128 chars) to prevent duplicate checkouts" },
@@ -879,7 +880,7 @@ impl McpServer {
                         "files": { "type": "integer", "description": "Max files covered by the checkout entitlement" },
                         "loc": { "type": "integer", "description": "Max LOC covered by the checkout entitlement" },
                         "categories": { "type": "integer", "description": "Category count (1..=8, default: 1)" },
-                        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"] },
+                        "currency": { "type": "string", "enum": currency_codes },
                         "success_url": { "type": "string" },
                         "cancel_url": { "type": "string" },
                         "idempotency_key": { "type": "string" },
@@ -1425,7 +1426,7 @@ impl McpServer {
             "create_payment_checkout" => {
                 reject_server_url_override(args)?;
                 let currency = parse_currency_arg(args)?;
-                let amount_micro = parse_checkout_amount_arg(args, currency)?;
+                let amount_micro = parse_checkout_amount_arg(args)?;
                 let success_url = parse_optional_redirect_url(
                     args,
                     "success_url",
@@ -2316,17 +2317,17 @@ fn parse_optional_tier(args: &Value) -> Result<Option<Tier>, (i32, String)> {
     }
 }
 
-fn parse_currency_arg(args: &Value) -> Result<Currency, (i32, String)> {
+fn parse_currency_arg(args: &Value) -> Result<CurrencyChoice, (i32, String)> {
     match args.get("currency") {
-        None | Some(Value::Null) => Ok(Currency::Usd),
-        Some(Value::String(s)) => {
-            Currency::from_str(s).ok_or((-32602, format!("Unsupported currency: {s}")))
-        }
+        None | Some(Value::Null) => Ok(CurrencyChoice::explicit_or_local(None)),
+        Some(Value::String(s)) => Currency::from_str(s)
+            .map(CurrencyChoice::Explicit)
+            .ok_or((-32602, format!("Unsupported currency: {s}"))),
         Some(_) => Err((-32602, "Argument 'currency' must be a string".to_string())),
     }
 }
 
-fn parse_checkout_amount_arg(args: &Value, currency: Currency) -> Result<u64, (i32, String)> {
+fn parse_checkout_amount_arg(args: &Value) -> Result<u64, (i32, String)> {
     let from_usd = match args.get("amount_usd") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(
@@ -2362,15 +2363,14 @@ fn parse_checkout_amount_arg(args: &Value, currency: Currency) -> Result<u64, (i
             ));
         }
     };
-    if amount < currency.min_topup_micro() || amount > currency.max_topup_micro() {
+    let (min, max) = (
+        Currency::Usd.min_topup_micro(),
+        Currency::Usd.max_topup_micro(),
+    );
+    if amount < min || amount > max {
         return Err((
             -32602,
-            format!(
-                "Top-up amount must be in {}..={} micro-units for {}",
-                currency.min_topup_micro(),
-                currency.max_topup_micro(),
-                currency.code()
-            ),
+            format!("Top-up amount must be in {min}..={max} micro-USD"),
         ));
     }
     Ok(amount)

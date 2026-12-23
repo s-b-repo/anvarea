@@ -11,6 +11,7 @@ pub mod output;
 pub mod platform;
 pub mod rules;
 pub mod security_audit;
+mod structure;
 
 pub use anti_re::{
     collect_telemetry, compute_rule_merkle_root, compute_rule_merkle_root_from_rules,
@@ -30,8 +31,8 @@ pub use crypto::{
     SecretBytes,
 };
 pub use engine::{
-    apply_baseline, build_baseline, filter_scan_report, sample_fingerprint, AuditEngine,
-    BaselineEntry, BaselineFile, ValidationSummary,
+    apply_baseline, build_baseline, cap_samples, filter_scan_report, sample_fingerprint,
+    AuditEngine, BaselineEntry, BaselineFile, ValidationSummary,
 };
 pub use enterprise::{
     admin_add_allowlist, admin_add_credits, admin_create_tenant, admin_get_ledger,
@@ -45,7 +46,9 @@ pub use enterprise::{
     TenantRecord, VerifiedScanSession, MICRO_USD_PER_USD,
 };
 pub use gui::{serve_gui, GuiOptions};
-pub use lang::{classify_file, compute_comment_flags, discover_files, is_comment_line};
+pub use lang::{
+    classify_file, classify_source, compute_comment_flags, discover_files, is_comment_line,
+};
 pub use mcp::McpServer;
 pub use mcp_reports::{
     build_support_bundle, compliance_frameworks_catalog, csv_cell, escape_html,
@@ -67,6 +70,7 @@ pub use rules::{
     BuiltRules, RulePack, RuleSpec,
 };
 pub use security_audit::{
-    format_security_audit_markdown, format_security_audit_pretty, format_security_audit_sarif,
-    run_security_audit, CweBreakdownEntry, SecurityAuditReport, SecurityPostureFinding,
+    apply_security_baseline, build_security_baseline, format_security_audit_markdown,
+    format_security_audit_pretty, format_security_audit_sarif, run_security_audit,
+    CweBreakdownEntry, SecurityAuditReport, SecurityPostureFinding,
 };

@@ -349,7 +349,7 @@ impl RulePack for CodeQualityRulePack {
                 IndexKind::Substr,
                 "::*;",
                 "::*;",
-                &[],
+                &["super::*", "prelude::*"],
                 LineScope::CodeOnly,
                 r"^\s*use\s+[a-zA-Z0-9_:]+::\*\s*;",
                 false,

@@ -10,8 +10,8 @@ use crate::enterprise::payments::{
     ScanEntitlement, WebhookEventRecord,
 };
 use crate::enterprise::pricing::{
-    estimate_scan_quote, format_micro_usd, format_signed_micro_usd, BillingAddress, Currency,
-    PlanTier, ScanOperation, ScanQuote, TaxConfig,
+    estimate_scan_quote, format_micro_currency, format_micro_usd, format_signed_micro_usd,
+    BillingAddress, Currency, PlanTier, ScanOperation, ScanQuote, TaxConfig,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1064,6 +1064,8 @@ pub struct EnterpriseStore {
     state: Mutex<LedgerState>,
     volatile: Mutex<VolatileTelemetry>,
     audit_seq_hint: AtomicU64,
+    new_tenant_currency: Currency,
+    new_tenant_tax: TaxConfig,
 }
 
 impl Drop for EnterpriseStore {
@@ -1708,6 +1710,8 @@ impl EnterpriseStore {
             state: Mutex::new(state),
             volatile: Mutex::new(VolatileTelemetry::default()),
             audit_seq_hint: AtomicU64::new(seq_hint),
+            new_tenant_currency: Currency::default(),
+            new_tenant_tax: TaxConfig::default(),
         };
         if need_initial_persist {
             let guard = store
@@ -1717,6 +1721,12 @@ impl EnterpriseStore {
             store.persist_locked(&guard)?;
         }
         Ok(store)
+    }
+
+    /// Sets the billing currency and tax that tenants created from now on start with.
+    pub fn set_new_tenant_billing(&mut self, currency: Currency, tax: TaxConfig) {
+        self.new_tenant_currency = currency;
+        self.new_tenant_tax = tax;
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -2586,13 +2596,17 @@ impl EnterpriseStore {
     pub fn tenant_billing_config(
         &self,
         tenant_id: &str,
-    ) -> Result<(TaxConfig, Option<String>), StoreError> {
+    ) -> Result<(TaxConfig, Option<String>, Currency), StoreError> {
         let state = self.lock_state()?;
         let t = state
             .tenants
             .get(tenant_id)
             .ok_or_else(|| StoreError::new(404, "not_found", "tenant not found"))?;
-        Ok((t.tax_config.clone(), t.billing_address.email.clone()))
+        Ok((
+            t.tax_config.clone(),
+            t.billing_address.email.clone(),
+            t.currency,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2868,8 +2882,8 @@ impl EnterpriseStore {
             active: true,
             deleted: false,
             suspended_reason: None,
-            currency: Currency::Usd,
-            tax_config: TaxConfig::default(),
+            currency: self.new_tenant_currency,
+            tax_config: self.new_tenant_tax.clone(),
             billing_address: BillingAddress::default(),
             auto_recharge: AutoRechargeConfig::default(),
             created_at: now,
@@ -5448,7 +5462,7 @@ impl EnterpriseStore {
                     audit,
                     format!(
                         "Settled direct checkout {payment_id} ({inv_num}, total={}) -> entitlement {eid}",
-                        format_micro_usd(total_micro)
+                        format_micro_currency(total_micro, currency)
                     ),
                 )?;
             }
@@ -5583,7 +5597,7 @@ impl EnterpriseStore {
                         _ => None,
                     },
                     amount_micro_usd: checked_i64(total_micro)?,
-                    amount_display: format_micro_usd(total_micro),
+                    amount_display: format_micro_currency(total_micro, currency),
                     receipt_id: None,
                 }],
             };
@@ -5700,7 +5714,7 @@ impl EnterpriseStore {
         is_self_service: bool,
     ) -> Result<(PaymentRecord, u64), StoreError> {
         self.mutate_and_persist(|state| {
-            let (tid, remaining, has_pending, ent_id, purpose, status) = {
+            let (tid, remaining, has_pending, ent_id, purpose, status, payment) = {
                 let p = state
                     .payments
                     .get(payment_id)
@@ -5721,6 +5735,7 @@ impl EnterpriseStore {
                     p.entitlement_id.clone(),
                     p.purpose.clone(),
                     p.status,
+                    p.clone(),
                 )
             };
             if !matches!(
@@ -5784,7 +5799,7 @@ impl EnterpriseStore {
                     .get(&tid)
                     .map(|t| t.credits_micro_usd)
                     .unwrap_or(0);
-                if bal < amount {
+                if bal < payment.refund_value_micro_usd(amount) {
                     return Err(StoreError::new(
                         409,
                         "credits_already_spent",
@@ -5861,7 +5876,7 @@ impl EnterpriseStore {
         validate_text_len("reason", reason, MAX_REASON_BYTES)?;
         let now = now_epoch_s();
         self.mutate_and_persist(|state| {
-            let (tid, inv_num, currency, purpose) = {
+            let (tid, inv_num, currency, purpose, value_micro_usd) = {
                 let p = state
                     .payments
                     .get_mut(payment_id)
@@ -5871,6 +5886,8 @@ impl EnterpriseStore {
                         return Err(StoreError::new(404, "not_found", "payment not found"));
                     }
                 }
+                // Must be computed before refunded_micro is advanced below.
+                let value_micro_usd = p.refund_value_micro_usd(amount_micro);
                 let already_reserved = if consume_reservation { amount_micro } else { 0 };
                 let avail_remaining = p
                     .total_micro
@@ -5909,7 +5926,7 @@ impl EnterpriseStore {
                         .get(&p.tenant_id)
                         .map(|t| t.credits_micro_usd)
                         .unwrap_or(0);
-                    if bal < amount_micro {
+                    if bal < value_micro_usd {
                         return Err(StoreError::new(
                             409,
                             "credits_already_spent",
@@ -5945,6 +5962,7 @@ impl EnterpriseStore {
                     p.invoice_number.clone(),
                     p.currency,
                     p.purpose.clone(),
+                    value_micro_usd,
                 )
             };
 
@@ -5987,9 +6005,9 @@ impl EnterpriseStore {
                     crate::enterprise::payments::PaymentPurpose::WalletTopUp { .. }
                         | crate::enterprise::payments::PaymentPurpose::AutoRecharge { .. }
                 ) {
-                    let clawback = amount_micro.min(t.credits_micro_usd);
+                    let clawback = value_micro_usd.min(t.credits_micro_usd);
                     t.credits_micro_usd = t.credits_micro_usd.saturating_sub(clawback);
-                    shortfall = amount_micro.saturating_sub(clawback);
+                    shortfall = value_micro_usd.saturating_sub(clawback);
                     if shortfall > 0 {
                         t.outstanding_overage_micro_usd =
                             t.outstanding_overage_micro_usd.saturating_add(shortfall);
@@ -6000,7 +6018,7 @@ impl EnterpriseStore {
             state.metrics.payments_refunded_micro_usd_total = state
                 .metrics
                 .payments_refunded_micro_usd_total
-                .saturating_add(amount_micro);
+                .saturating_add(value_micro_usd);
             let claw_note = if shortfall > 0 {
                 format!(
                     " (unrecovered shortfall {} added to outstanding overage)",
@@ -6017,7 +6035,7 @@ impl EnterpriseStore {
                 None,
                 None,
                 None,
-                -checked_i64(amount_micro.saturating_sub(shortfall))?,
+                -checked_i64(value_micro_usd.saturating_sub(shortfall))?,
                 bal,
                 audit,
                 format!("Refunded payment {payment_id} ({cn_num}): {reason}{claw_note}"),
@@ -6085,7 +6103,7 @@ impl EnterpriseStore {
         audit: &AuditContext,
     ) -> Result<(), StoreError> {
         let now = now_epoch_s();
-        let (tid, total_micro, inv_num, currency) = {
+        let (tid, total_micro, value_micro_usd, inv_num, currency) = {
             let p = state
                 .payments
                 .get_mut(payment_id)
@@ -6097,9 +6115,11 @@ impl EnterpriseStore {
             };
             p.transition(next, now, Some(if won { "won" } else { "lost" }))
                 .map_err(|e| StoreError::new(409, "invalid_transition", e))?;
+            let remaining = p.total_micro.saturating_sub(p.refunded_micro);
             (
                 p.tenant_id.clone(),
-                p.total_micro.saturating_sub(p.refunded_micro),
+                remaining,
+                p.refund_value_micro_usd(remaining),
                 p.invoice_number.clone(),
                 p.currency,
             )
@@ -6111,9 +6131,9 @@ impl EnterpriseStore {
                     .tenants
                     .get_mut(&tid)
                     .ok_or_else(|| StoreError::new(404, "not_found", "tenant not found"))?;
-                let clawed = total_micro.min(t.credits_micro_usd);
+                let clawed = value_micro_usd.min(t.credits_micro_usd);
                 t.credits_micro_usd = t.credits_micro_usd.saturating_sub(clawed);
-                let unpaid = total_micro.saturating_sub(clawed);
+                let unpaid = value_micro_usd.saturating_sub(clawed);
                 t.outstanding_overage_micro_usd =
                     t.outstanding_overage_micro_usd.saturating_add(unpaid);
                 t.active = false;
@@ -6539,7 +6559,8 @@ impl EnterpriseStore {
                 tenant_name: tenant.name,
                 plan: tenant.plan,
                 generated_at: now,
-                currency: tenant.currency.code().to_string(),
+                // Usage is metered in USD whatever currency the tenant pays top-ups in.
+                currency: Currency::Usd.code().to_string(),
                 monthly_base_micro_usd: monthly_base,
                 monthly_base_display: format_micro_usd(monthly_base),
                 tax_micro_usd: tax_micro,

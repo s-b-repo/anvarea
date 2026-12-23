@@ -130,7 +130,16 @@ discount       = multiplied * plan.discount_bps / 10_000
 total          = multiplied - discount
 ```
 
-Tax/VAT/GST is computed using integer `u128` basis points (`TaxConfig`, inclusive or exclusive). Supported currencies: `USD`, `EUR`, `GBP`, `CAD`, `AUD`, `JPY` (minor-unit conversion with explicit `RoundingMode`, `$5.00` / `¥500` min top-up, `$0.50` / `¥50` min direct-card charge; sub-cent operations like `$0.002` snippets use the prepaid wallet or round up to the processor minimum).
+Tax/VAT/GST is computed using integer `u128` basis points (`TaxConfig`, inclusive or exclusive). Supported currencies: `USD`, `EUR`, `GBP`, `CAD`, `AUD`, `JPY`, `ZAR`, `NZD`, `CHF`, `SEK`, `NOK`, `DKK`, `PLN`, `INR`, `SGD`, `HKD`, `BRL`, `MXN`, `KRW` (minor-unit conversion with explicit `RoundingMode`, `$5.00` min top-up, `$0.50`-equivalent min direct-card charge; sub-cent operations like `$0.002` snippets use the prepaid wallet or round up to the processor minimum).
+
+Prices and `amount_micro_usd` are always USD. Checkout converts them with the server's `--fx-rate`, rounding up, and rejects a requested currency that has no rate. The currency is chosen in this order:
+
+1. The `currency` in the request (`--currency`, the MCP argument, or the GUI selector).
+2. The tenant's currency, if an admin set it to something other than the server default.
+3. The currency used in the customer's time zone (`time_zone`, an IANA name), if the server has a rate for it. The GUI sends the browser's zone; the CLI and MCP server send the machine's (on Windows only when `TZ` is set).
+4. The tenant's currency.
+
+Refunds return the original currency and reverse the matching share of USD wallet credit.
 
 ### Plan Tiers & Included-Scan Caps
 
@@ -273,7 +282,7 @@ anvarea server \
   --hsts
 ```
 
-> Note: `--currency` and `--tax-bps` on `anvarea server` are currently validated CLI hints (not yet applied as server-wide checkout defaults).
+`--currency` and `--tax-bps` set the billing currency and tax rate of tenants created from then on; existing tenants keep theirs. To charge anything other than USD, give the server a rate with `--fx-rate` (units per 1 USD, repeatable), e.g. `--fx-rate EUR=0.92 --fx-rate ZAR=18.50`. These figures are examples: rates are fixed at startup, so set and refresh your own.
 
 ```powershell
 # Windows PowerShell

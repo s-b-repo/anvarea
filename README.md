@@ -8,6 +8,7 @@ A bounded-memory, cross-platform (**Linux & Windows**) Rust static & security au
 - **Polarity-accurate security rules**: Matrix 3 splits `bad_when_true` vs `bad_when_false` properties so secure configurations (`nodeIntegration: false`, `contextIsolation: true`, `webSecurity: true`, `sandbox: true`, `rejectUnauthorized: true`, `httpOnly: true`, `strictSSL: true`) are never flagged, alongside expanded coverage for SSRF, path traversal, XXE, SSTI, open redirect, weak PRNG, SQLi, CSRF, ReDoS, PowerShell/Batch hazards, and modern secret prefixes (`sk-ant-`, `xai-`, `hf_`, `npm_`, `pypi-`, `glpat-`, `dop_v1_`, `SG.`).
 - **44 language groups**: Rust, TypeScript, JavaScript, Vue, Svelte, Astro, Python, Go, Java, Kotlin, Scala, C, C++, C#, F#, ObjC/ObjC++, Swift, Zig, Nim, Dart, Ruby, PHP, Perl, Lua, Elixir, Erlang, Haskell, OCaml, Clojure, R, Julia, Solidity, GDScript, GLSL/WGSL/HLSL/GDShader, SQL, GraphQL, Shell/PowerShell/Batch/Make, Dockerfile/Nix/Terraform/HCL, CSS/SCSS/Less, HTML/XML/SVG, Config (`.ipynb`, `.tfstate`, `.proto`, `.prisma`, `.cmake`, templates), i18n, and Docs.
 - **Cross-platform Linux & Windows engine**: Single-file target scanning, `git ls-files -z` discovery, canonical symlink-escape containment (handling Windows `\\?\` verbatim prefixes), UTF-16LE/BE BOM decoding, skip/suppression counters in `ScanMeta`, bounded O(1) LRU regex cache, cross-platform peak RSS (`/proc/self/status`, `getrusage`, `K32GetProcessMemoryInfo`), and OS-aware config directories (`XDG_CONFIG_HOME` / `HOME` on Unix; `APPDATA` / `LOCALAPPDATA` / `USERPROFILE` on Windows).
+- **Structure-aware matching**: Tracks loops, async functions and blocks that span lines, so an `except:` followed by `pass` is found and a `defer` outside a loop is not reported. Each problem is reported once per line, scripts without an extension are recognized by their `#!` line, and hand-written `*-EXT-*` rules cover common bugs in 16 languages.
 - **Comment-aware precision, suppressions & baselines**: Handles inline `/* ... */`, nested block comments, Python triple-quoted docstrings, Rust raw strings `r#"..."#`, and JS template `${}` nesting. Supports `anvarea-ignore:` / `anvarea-ignore-next-line:` directives (transparently counted in `suppressed_inline_count`; `all` never silences `security-secrets`) and `--baseline` / `--write-baseline` filtering.
 - **Full Security Audits (`anvarea security-audit`)**: Tightened OWASP Top 10 (2021) + CWE mapping (including CWE-918 SSRF, CWE-22 path traversal, CWE-611 XXE, CWE-1336 SSTI, CWE-601 open redirect, CWE-330 weak PRNG, CWE-352 CSRF, CWE-1333 ReDoS), 0–100 score & A+–F grade, and expanded posture checks (`.env*`/`.envrc`/`.npmrc`/`.pypirc`/`.netrc`/`kubeconfig`/`*.tfstate`/`*.jks`/`*.p8`/`service-account*.json`, CA bundle vs private-key distinction, multi-stage Dockerfile `USER` tracking, `Info.plist` `<true/>` check, `package.json` dependency URLs & risky install scripts, unpinned `Cargo.toml` git deps, GitHub Actions `POSTURE-002`/`002B`/`003`, Terraform, Kubernetes/Helm, `.gitignore` secret protection, GitLab CI, Azure Pipelines, and Jenkinsfile).
 - **SARIF 2.1.0 & safe Markdown**: RFC 3986 percent-encoded forward-slash URIs with `uriBaseId: "%SRCROOT%"`, `ruleIndex`, `partialFingerprints`, `helpUri`, `security-severity`, CWE tags, `region.snippet.text`, `invocations`, explicit sample-truncation notices, and escaped Markdown table cells.
@@ -73,6 +74,9 @@ anvarea scan src/main.rs
 anvarea scan /path/to/repo --write-baseline anvarea.baseline.json
 anvarea scan /path/to/repo --baseline anvarea.baseline.json
 
+# Scans use up to 8 threads by default; results are identical for any --jobs value
+anvarea scan /path/to/repo --jobs 4
+
 # Run a full OWASP Top 10 + CWE security audit with A+-F score and posture checks
 anvarea security-audit /path/to/repo
 anvarea security-audit /path/to/repo --format markdown --out security-audit.md --fail-on high
@@ -95,9 +99,10 @@ anvarea rule-pack open --in rules.anvp --out rules-out.ndjson --key-hex <64-HEX>
 
 # Enterprise server, payments, governance & metered scans
 anvarea integrity --json
-anvarea server --bind 127.0.0.1:8890 --data-dir ./anvarea-server-data --require-binary-allowlist --payment-mode test --currency USD --tax-bps 0  # --currency/--tax-bps are validated CLI hints (not yet server defaults)
+anvarea server --bind 127.0.0.1:8890 --data-dir ./anvarea-server-data --require-binary-allowlist --payment-mode test --currency USD --tax-bps 0  # defaults for new tenants; add --fx-rate EUR=0.92 to accept other currencies
 anvarea enterprise quote --operation security_audit --files 50 --loc 12000 --plan growth
-anvarea enterprise payments checkout --amount-usd 25.00 --currency USD
+anvarea enterprise payments checkout --amount-usd 25.00                  # currency follows your time zone
+anvarea enterprise payments checkout --amount-usd 25.00 --currency USD   # or pick one explicitly
 anvarea enterprise payments scan-checkout --operation security_audit --files 50 --loc 12000 --currency USD
 anvarea enterprise jwks --server http://127.0.0.1:8890
 anvarea enterprise rotate-keys --server http://127.0.0.1:8890 --admin-key "$ANVAREA_ADMIN_KEY"

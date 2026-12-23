@@ -4,6 +4,8 @@ use crate::model::{
 use crate::rules::{dedupe_key, push_unique, RulePack, RuleSpec};
 use rustc_hash::FxHashSet;
 
+use crate::rules::targeted::targeted_rules;
+
 pub struct SecurityRulePack;
 
 impl RulePack for SecurityRulePack {
@@ -442,7 +444,7 @@ impl RulePack for SecurityRulePack {
                 "strcpy(",
                 &[],
                 LineScope::CodeOnly,
-                r"\b(?:strcpy|strcat|gets|sprintf)\s*\(",
+                r"\bstrcpy\s*\(",
                 false,
                 "C/C++ unbounded buffer copy risks stack/heap overflow",
             ),
@@ -556,10 +558,10 @@ impl RulePack for SecurityRulePack {
                 LangGroup::Shell,
                 IndexKind::Word,
                 "curl",
-                "| sh",
+                "|",
                 &[],
                 LineScope::CodeOnly,
-                r"\bcurl\b[^\n|]*\|\s*(?:ba)?sh\b",
+                r"\bcurl\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b",
                 false,
                 "Piping remote curl output directly into shell",
             ),
@@ -710,202 +712,263 @@ impl RulePack for SecurityRulePack {
     }
 
     fn expanded_rules(&self, core: &[Rule]) -> Vec<Rule> {
-        let c = Category::SecuritySecrets;
-        let mut out = Vec::with_capacity(EXPANDED_PER_CATEGORY);
-        let mut seen: FxHashSet<String> = core.iter().map(dedupe_key).collect();
-        let mut seq: usize = 1;
+        // Swap the lowest-value tail of the generated matrix for hand-written sink rules, which
+        // keeps the per-category total and every other generated rule ID unchanged.
+        let mut targeted = targeted_sink_rules();
+        targeted.extend(targeted_rules(Category::SecuritySecrets));
+        let mut rules = generated_rules(core);
+        rules.truncate(EXPANDED_PER_CATEGORY - targeted.len());
+        rules.extend(targeted);
+        rules
+    }
+}
 
-        let mut add_ex = |sev: Severity,
-                          lg: LangGroup,
-                          ik: IndexKind,
-                          key: &str,
-                          mc: &str,
-                          ex: &[&str],
-                          scope: LineScope,
-                          pat: String,
-                          ci: bool,
-                          msg: String|
-         -> bool {
-            let id = format!("SEC-EXP-{seq:05}");
-            seq += 1;
-            push_unique(
-                &mut out,
-                &mut seen,
-                EXPANDED_PER_CATEGORY,
+/// High-signal sinks the generated matrix does not reach. A rule only fires when its `index_key`
+/// token is present in the file, so each function needs its own rule rather than an alternation.
+fn targeted_sink_rules() -> Vec<Rule> {
+    const PIPE_TO_SHELL: &str = r"[^\n|]*\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b";
+    // First argument is an f-string, a variable, or a literal combined with other data.
+    const DYNAMIC_ARG: &str =
+        r#"\s*\(\s*(?:[fF]["']|[A-Za-z_]\w*\s*[,)+%.\[(]|["'][^"'\n]*["']\s*(?:%|\+|\.format))"#;
+    const PIPED: &str = "Piping remote download/curl output directly into shell";
+
+    let defs: Vec<(LangGroup, &str, &str, String, bool, &str)> = vec![
+        (LangGroup::Python, "eval", "eval(", r#"(?:^|[^.\w])eval\s*\(\s*[^'")\s]"#.into(), false, "Python dynamic eval() risks code injection"),
+        (LangGroup::Python, "exec", "exec(", r#"(?:^|[^.\w])exec\s*\(\s*[^'")\s]"#.into(), false, "Python dynamic exec() risks code injection"),
+        (LangGroup::Python, "system", "os.system(", format!(r"\bos\.system{DYNAMIC_ARG}"), false, "Python os.system() with dynamic input risks command injection"),
+        (LangGroup::Python, "popen", "os.popen(", format!(r"\bos\.popen{DYNAMIC_ARG}"), false, "Python os.popen() with dynamic input risks command injection"),
+        (LangGroup::C, "gets", "gets(", r"\bgets\s*\(".into(), false, "C gets() unbounded buffer copy always risks overflow"),
+        (LangGroup::C, "strcat", "strcat(", r"\bstrcat\s*\(".into(), false, "C strcat() unbounded buffer copy risks overflow"),
+        (LangGroup::C, "sprintf", "sprintf(", r"\bsprintf\s*\(".into(), false, "C sprintf() unbounded buffer copy risks overflow"),
+        (LangGroup::Shell, "wget", "|", format!(r"\bwget\b{PIPE_TO_SHELL}"), false, PIPED),
+        (LangGroup::Iac, "curl", "|", format!(r"\bcurl\b{PIPE_TO_SHELL}"), false, PIPED),
+        (LangGroup::Iac, "wget", "|", format!(r"\bwget\b{PIPE_TO_SHELL}"), false, PIPED),
+        (LangGroup::Config, "curl", "|", format!(r"\bcurl\b{PIPE_TO_SHELL}"), false, PIPED),
+        (LangGroup::Config, "wget", "|", format!(r"\bwget\b{PIPE_TO_SHELL}"), false, PIPED),
+        (LangGroup::Iac, "env", "env ", r#"^\s*ENV\s+\w*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY)\w*[=\s]\s*["']?[^\s"'$/]{6,}"#.into(), true, "Dockerfile ENV bakes a hardcoded credential into image layers"),
+    ];
+    defs.into_iter()
+        .enumerate()
+        .map(
+            |(i, (lang_group, key, must_contain, pattern, ci, message))| {
                 RuleSpec {
-                    id,
-                    category: c,
+                    id: format!("SEC-EXT-{:03}", i + 1),
+                    category: Category::SecuritySecrets,
                     tier: Tier::Expanded,
-                    severity: sev,
-                    lang_group: lg,
-                    index_kind: ik,
+                    severity: Severity::Critical,
+                    lang_group,
+                    index_kind: IndexKind::Word,
                     index_key: key,
-                    must_contain: mc,
-                    exclude_substrings: ex,
-                    scope,
-                    pattern: pat,
+                    must_contain,
+                    exclude_substrings: &[],
+                    scope: LineScope::CodeOnly,
+                    pattern,
                     case_insensitive: ci,
-                    message: msg,
+                    message: message.to_string(),
                 }
-                .build(),
-            )
-        };
+                .build()
+            },
+        )
+        .collect()
+}
 
-        type ModernSecretDef<'a> = (&'a str, &'a str, &'a [&'a str], &'a str, bool, &'a str);
-        type TargetedRuleDef<'a> = (
-            Severity,
-            LangGroup,
-            IndexKind,
-            &'a str,
-            &'a str,
-            &'a [&'a str],
-            &'a str,
-            bool,
-            &'a str,
-        );
-        // Section 1: Modern secret prefixes (cross-language, AllLines)
-        let modern_secrets: &[ModernSecretDef<'_>] = &[
-            (
-                "sk-ant-",
-                "sk-ant-",
-                &["example", "your-", "xxx"],
-                r"\bsk-ant-(?:api\d+-)?[A-Za-z0-9_-]{20,}\b",
-                false,
-                "Potential hardcoded Anthropic API key (sk-ant-)",
-            ),
-            (
-                "xai-",
-                "xai-",
-                &["example", "your-", "xxx"],
-                r"\bxai-[A-Za-z0-9_-]{20,}\b",
-                false,
-                "Potential hardcoded xAI API key (xai-)",
-            ),
-            (
-                "hf_",
-                "hf_",
-                &["example", "your_", "xxx"],
-                r"\bhf_[A-Za-z0-9]{20,}\b",
-                false,
-                "Potential hardcoded Hugging Face access token (hf_)",
-            ),
-            (
-                "npm_",
-                "npm_",
-                &["example", "your_", "xxx"],
-                r"\bnpm_[A-Za-z0-9]{30,}\b",
-                false,
-                "Potential hardcoded npm access token (npm_)",
-            ),
-            (
-                "pypi-",
-                "pypi-",
-                &["example", "your-", "xxx"],
-                r"\bpypi-[A-Za-z0-9_-]{30,}\b",
-                false,
-                "Potential hardcoded PyPI API token (pypi-)",
-            ),
-            (
-                "glpat-",
-                "glpat-",
-                &["example", "your-", "xxx"],
-                r"\bglpat-[A-Za-z0-9_-]{20,}\b",
-                false,
-                "Potential hardcoded GitLab personal access token (glpat-)",
-            ),
-            (
-                "dop_v1_",
-                "dop_v1_",
-                &["example", "xxx"],
-                r"\bdop_v1_[a-f0-9]{64}\b",
-                false,
-                "Potential hardcoded DigitalOcean personal access token (dop_v1_)",
-            ),
-            (
-                "sg.",
-                "sg.",
-                &["example", "xxx"],
-                r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}\b",
-                false,
-                "Potential hardcoded SendGrid API key (SG.)",
-            ),
-            (
-                "asia",
-                "asia",
-                &["example"],
-                r"\bASIA[0-9A-Z]{16}\b",
-                false,
-                "Potential hardcoded AWS temporary access key ID (ASIA)",
-            ),
-            (
-                "gho_",
-                "gho_",
-                &["example"],
-                r"\bgho_[A-Za-z0-9]{30,}\b",
-                false,
-                "Potential hardcoded GitHub OAuth access token (gho_)",
-            ),
-            (
-                "ghs_",
-                "ghs_",
-                &["example"],
-                r"\bghs_[A-Za-z0-9]{30,}\b",
-                false,
-                "Potential hardcoded GitHub server-to-server token (ghs_)",
-            ),
-            (
-                "ghr_",
-                "ghr_",
-                &["example"],
-                r"\bghr_[A-Za-z0-9]{30,}\b",
-                false,
-                "Potential hardcoded GitHub refresh token (ghr_)",
-            ),
-            (
-                "rk_live_",
-                "rk_live_",
-                &["example"],
-                r"\brk_live_[0-9A-Za-z]{20,}\b",
-                false,
-                "Potential hardcoded Stripe restricted live secret key (rk_live_)",
-            ),
-            (
-                "hooks.slack.com/services/",
-                "hooks.slack.com/services/",
-                &["example", "t00000000"],
-                r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+",
-                false,
-                "Potential hardcoded Slack incoming webhook URL",
-            ),
-            (
-                "pgp private key block",
-                "pgp private key block",
-                &[],
-                r"-----BEGIN PGP PRIVATE KEY BLOCK-----",
-                false,
-                "Embedded PGP private key block material",
-            ),
-        ];
-        for (key, mc, ex, pat, ci, msg) in modern_secrets {
-            if !add_ex(
-                Severity::Critical,
-                LangGroup::All,
-                IndexKind::Substr,
-                key,
-                mc,
-                ex,
-                LineScope::AllLines,
-                (*pat).to_string(),
-                *ci,
-                (*msg).to_string(),
-            ) {
-                return out;
+fn generated_rules(core: &[Rule]) -> Vec<Rule> {
+    let c = Category::SecuritySecrets;
+    let mut out = Vec::with_capacity(EXPANDED_PER_CATEGORY);
+    let mut seen: FxHashSet<String> = core.iter().map(dedupe_key).collect();
+    let mut seq: usize = 1;
+
+    let mut add_ex = |sev: Severity,
+                      lg: LangGroup,
+                      ik: IndexKind,
+                      key: &str,
+                      mc: &str,
+                      ex: &[&str],
+                      scope: LineScope,
+                      pat: String,
+                      ci: bool,
+                      msg: String|
+     -> bool {
+        let id = format!("SEC-EXP-{seq:05}");
+        seq += 1;
+        push_unique(
+            &mut out,
+            &mut seen,
+            EXPANDED_PER_CATEGORY,
+            RuleSpec {
+                id,
+                category: c,
+                tier: Tier::Expanded,
+                severity: sev,
+                lang_group: lg,
+                index_kind: ik,
+                index_key: key,
+                must_contain: mc,
+                exclude_substrings: ex,
+                scope,
+                pattern: pat,
+                case_insensitive: ci,
+                message: msg,
             }
-        }
+            .build(),
+        )
+    };
 
-        // Section 2: High-signal expanded vulnerability classes (SSRF, Path Traversal, XXE, SSTI,
-        // Open Redirect, Weak PRNG, SQLi, PowerShell/Batch hazards, CSRF, ReDoS, Container USER 0)
-        let targeted: &[TargetedRuleDef<'_>] = &[
+    type ModernSecretDef<'a> = (&'a str, &'a str, &'a [&'a str], &'a str, bool, &'a str);
+    type TargetedRuleDef<'a> = (
+        Severity,
+        LangGroup,
+        IndexKind,
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        &'a str,
+        bool,
+        &'a str,
+    );
+    // Section 1: Modern secret prefixes (cross-language, AllLines)
+    let modern_secrets: &[ModernSecretDef<'_>] = &[
+        (
+            "sk-ant-",
+            "sk-ant-",
+            &["example", "your-", "xxx"],
+            r"\bsk-ant-(?:api\d+-)?[A-Za-z0-9_-]{20,}\b",
+            false,
+            "Potential hardcoded Anthropic API key (sk-ant-)",
+        ),
+        (
+            "xai-",
+            "xai-",
+            &["example", "your-", "xxx"],
+            r"\bxai-[A-Za-z0-9_-]{20,}\b",
+            false,
+            "Potential hardcoded xAI API key (xai-)",
+        ),
+        (
+            "hf_",
+            "hf_",
+            &["example", "your_", "xxx"],
+            r"\bhf_[A-Za-z0-9]{20,}\b",
+            false,
+            "Potential hardcoded Hugging Face access token (hf_)",
+        ),
+        (
+            "npm_",
+            "npm_",
+            &["example", "your_", "xxx"],
+            r"\bnpm_[A-Za-z0-9]{30,}\b",
+            false,
+            "Potential hardcoded npm access token (npm_)",
+        ),
+        (
+            "pypi-",
+            "pypi-",
+            &["example", "your-", "xxx"],
+            r"\bpypi-[A-Za-z0-9_-]{30,}\b",
+            false,
+            "Potential hardcoded PyPI API token (pypi-)",
+        ),
+        (
+            "glpat-",
+            "glpat-",
+            &["example", "your-", "xxx"],
+            r"\bglpat-[A-Za-z0-9_-]{20,}\b",
+            false,
+            "Potential hardcoded GitLab personal access token (glpat-)",
+        ),
+        (
+            "dop_v1_",
+            "dop_v1_",
+            &["example", "xxx"],
+            r"\bdop_v1_[a-f0-9]{64}\b",
+            false,
+            "Potential hardcoded DigitalOcean personal access token (dop_v1_)",
+        ),
+        (
+            "sg.",
+            "sg.",
+            &["example", "xxx"],
+            r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}\b",
+            false,
+            "Potential hardcoded SendGrid API key (SG.)",
+        ),
+        (
+            "asia",
+            "asia",
+            &["example"],
+            r"\bASIA[0-9A-Z]{16}\b",
+            false,
+            "Potential hardcoded AWS temporary access key ID (ASIA)",
+        ),
+        (
+            "gho_",
+            "gho_",
+            &["example"],
+            r"\bgho_[A-Za-z0-9]{30,}\b",
+            false,
+            "Potential hardcoded GitHub OAuth access token (gho_)",
+        ),
+        (
+            "ghs_",
+            "ghs_",
+            &["example"],
+            r"\bghs_[A-Za-z0-9]{30,}\b",
+            false,
+            "Potential hardcoded GitHub server-to-server token (ghs_)",
+        ),
+        (
+            "ghr_",
+            "ghr_",
+            &["example"],
+            r"\bghr_[A-Za-z0-9]{30,}\b",
+            false,
+            "Potential hardcoded GitHub refresh token (ghr_)",
+        ),
+        (
+            "rk_live_",
+            "rk_live_",
+            &["example"],
+            r"\brk_live_[0-9A-Za-z]{20,}\b",
+            false,
+            "Potential hardcoded Stripe restricted live secret key (rk_live_)",
+        ),
+        (
+            "hooks.slack.com/services/",
+            "hooks.slack.com/services/",
+            &["example", "t00000000"],
+            r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+",
+            false,
+            "Potential hardcoded Slack incoming webhook URL",
+        ),
+        (
+            "pgp private key block",
+            "pgp private key block",
+            &[],
+            r"-----BEGIN PGP PRIVATE KEY BLOCK-----",
+            false,
+            "Embedded PGP private key block material",
+        ),
+    ];
+    for (key, mc, ex, pat, ci, msg) in modern_secrets {
+        if !add_ex(
+            Severity::Critical,
+            LangGroup::All,
+            IndexKind::Substr,
+            key,
+            mc,
+            ex,
+            LineScope::AllLines,
+            (*pat).to_string(),
+            *ci,
+            (*msg).to_string(),
+        ) {
+            return out;
+        }
+    }
+
+    // Section 2: High-signal expanded vulnerability classes (SSRF, Path Traversal, XXE, SSTI,
+    // Open Redirect, Weak PRNG, SQLi, PowerShell/Batch hazards, CSRF, ReDoS, Container USER 0)
+    let targeted: &[TargetedRuleDef<'_>] = &[
             // SSRF (CWE-918)
             (Severity::High, LangGroup::Js, IndexKind::Word, "fetch", "req.", &[], r"\bfetch\s*\([^\n]{0,60}req\.(?:query|body|params)\b", false, "Potential SSRF: untrusted request URL passed to fetch()"),
             (Severity::High, LangGroup::Js, IndexKind::Word, "axios", "req.", &[], r"\baxios(?:\.(?:get|post|put|request))?\s*\([^\n]{0,60}req\.(?:query|body|params)\b", false, "Potential SSRF: untrusted request URL passed to axios"),
@@ -990,130 +1053,228 @@ impl RulePack for SecurityRulePack {
             // Container root UID (CWE-732)
             (Severity::High, LangGroup::Iac, IndexKind::Word, "user", "user 0", &[], r"^\s*USER\s+0(?::\d+)?\b", true, "Dockerfile explicitly switches to UID 0 (root user)"),
         ];
-        for (sev, lg, ik, key, mc, ex, pat, ci, msg) in targeted {
-            if !add_ex(
-                *sev,
-                *lg,
-                *ik,
-                key,
-                mc,
-                ex,
-                LineScope::CodeOnly,
-                (*pat).to_string(),
-                *ci,
-                (*msg).to_string(),
-            ) {
-                return out;
+    for (sev, lg, ik, key, mc, ex, pat, ci, msg) in targeted {
+        if !add_ex(
+            *sev,
+            *lg,
+            *ik,
+            key,
+            mc,
+            ex,
+            LineScope::CodeOnly,
+            (*pat).to_string(),
+            *ci,
+            (*msg).to_string(),
+        ) {
+            return out;
+        }
+    }
+
+    // Matrix 1 (interleaved by key first so ALL 40 languages receive balanced secret coverage!)
+    let secret_keys = [
+        "api_key",
+        "apiKey",
+        "secret_key",
+        "secretKey",
+        "access_token",
+        "accessToken",
+        "refresh_token",
+        "refreshToken",
+        "private_key",
+        "privateKey",
+        "client_secret",
+        "clientSecret",
+        "auth_token",
+        "authToken",
+        "bearer_token",
+        "bearerToken",
+        "jwt_secret",
+        "jwtSecret",
+        "session_secret",
+        "sessionSecret",
+        "signing_key",
+        "signingKey",
+        "encryption_key",
+        "encryptionKey",
+        "webhook_secret",
+        "webhookSecret",
+        "db_password",
+        "dbPassword",
+        "database_password",
+        "postgres_password",
+        "redis_password",
+        "admin_password",
+        "root_password",
+        "master_key",
+        "openai_api_key",
+        "anthropic_api_key",
+        "elevenlabs_api_key",
+        "gemini_api_key",
+        "huggingface_token",
+        "github_token",
+        "gitlab_token",
+        "discord_token",
+        "telegram_token",
+        "slack_token",
+        "stripe_secret",
+        "aws_secret_access_key",
+        "aws_access_key_id",
+        "azure_client_secret",
+        "gcp_api_key",
+        "cloudflare_api_token",
+        "sentry_dsn",
+        "smtp_password",
+        "oauth_secret",
+        "cookie_secret",
+        "csrf_secret",
+        "hmac_secret",
+        "ssh_key",
+        "pem_key",
+        "keystore_password",
+        "cert_password",
+        "twilio_auth_token",
+        "sendgrid_api_key",
+        "firebase_api_key",
+        "supabase_service_role",
+        "vercel_token",
+        "npm_token",
+        "pypi_token",
+        "docker_password",
+        "bot_token",
+        "app_secret",
+        "service_token",
+        "license_key",
+    ];
+
+    for key in secret_keys {
+        let kl = key.to_ascii_lowercase();
+        let forms = [
+            (
+                "=",
+                format!(r#"\b{key}\s*=\s*['"][^'"\s${{]{{12,}}['"]"#),
+                format!("hardcoded literal assignment to {key}"),
+            ),
+            (
+                "bearer ",
+                format!(r"\b{key}\b[^\n]{{0,30}}Bearer\s+[A-Za-z0-9._-]{{16,}}"),
+                format!("hardcoded Bearer token for {key}"),
+            ),
+            (
+                "://",
+                format!(r#"\b{key}\b[^\n]{{0,20}}['"][a-z]+://[^:/\s'"]+:[^@/\s'"]{{6,}}@"#),
+                format!("embedded URL credentials in {key}"),
+            ),
+        ];
+        for (mc, pat, desc) in forms {
+            for lg in LangGroup::ALL_CODE {
+                if !add_ex(
+                    Severity::High,
+                    lg,
+                    IndexKind::Word,
+                    &kl,
+                    mc,
+                    &[],
+                    LineScope::AllLines,
+                    pat.clone(),
+                    true,
+                    format!("[{}] {desc}", lg.as_str()),
+                ) {
+                    return out;
+                }
             }
         }
+    }
 
-        // Matrix 1 (interleaved by key first so ALL 40 languages receive balanced secret coverage!)
-        let secret_keys = [
-            "api_key",
-            "apiKey",
-            "secret_key",
-            "secretKey",
-            "access_token",
-            "accessToken",
-            "refresh_token",
-            "refreshToken",
-            "private_key",
-            "privateKey",
-            "client_secret",
-            "clientSecret",
-            "auth_token",
-            "authToken",
-            "bearer_token",
-            "bearerToken",
-            "jwt_secret",
-            "jwtSecret",
-            "session_secret",
-            "sessionSecret",
-            "signing_key",
-            "signingKey",
-            "encryption_key",
-            "encryptionKey",
-            "webhook_secret",
-            "webhookSecret",
-            "db_password",
-            "dbPassword",
-            "database_password",
-            "postgres_password",
-            "redis_password",
-            "admin_password",
-            "root_password",
-            "master_key",
-            "openai_api_key",
-            "anthropic_api_key",
-            "elevenlabs_api_key",
-            "gemini_api_key",
-            "huggingface_token",
-            "github_token",
-            "gitlab_token",
-            "discord_token",
-            "telegram_token",
-            "slack_token",
-            "stripe_secret",
-            "aws_secret_access_key",
-            "aws_access_key_id",
-            "azure_client_secret",
-            "gcp_api_key",
-            "cloudflare_api_token",
-            "sentry_dsn",
-            "smtp_password",
-            "oauth_secret",
-            "cookie_secret",
-            "csrf_secret",
-            "hmac_secret",
-            "ssh_key",
-            "pem_key",
-            "keystore_password",
-            "cert_password",
-            "twilio_auth_token",
-            "sendgrid_api_key",
-            "firebase_api_key",
-            "supabase_service_role",
-            "vercel_token",
-            "npm_token",
-            "pypi_token",
-            "docker_password",
-            "bot_token",
-            "app_secret",
-            "service_token",
-            "license_key",
-        ];
+    // Matrix 2: Dangerous sinks x tainted sources
+    let js_sinks = [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "eval",
+        "exec",
+        "execSync",
+        "spawn",
+        "spawnSync",
+        "execFile",
+        "fork",
+        "dangerouslySetInnerHTML",
+        "postMessage",
+        "executeJavaScript",
+        "loadURL",
+        "openExternal",
+        "query",
+        "execute",
+        "raw",
+        "compile",
+        "render",
+        "writeFile",
+        "readFile",
+        "unlink",
+        "redirect",
+        "sendFile",
+        "fetch",
+    ];
+    let taint_sources: &[(&str, &str)] = &[
+        ("req.body", r"req\.body"),
+        ("req.query", r"req\.query"),
+        ("req.params", r"req\.params"),
+        ("req.headers", r"req\.headers"),
+        ("req.cookies", r"req\.cookies"),
+        ("location.search", r"location\.search"),
+        ("location.hash", r"location\.hash"),
+        ("location.href", r"location\.href"),
+        ("document.url", r"document\.URL"),
+        ("window.name", r"window\.name"),
+        ("localstorage", "localStorage"),
+        ("sessionstorage", "sessionStorage"),
+        ("event.data", r"event\.data"),
+        ("searchparams", "searchParams"),
+        ("route.query", r"route\.query"),
+        ("route.params", r"route\.params"),
+        ("userinput", "userInput"),
+        ("rawhtml", "rawHtml"),
+        ("untrusted", "untrusted"),
+        ("clipboarddata", "clipboardData"),
+        ("toolargs", "toolArgs"),
+        ("filepath", "filePath"),
+        ("targeturl", "targetUrl"),
+        ("redirecturl", "redirectUrl"),
+        ("shellcmd", "shellCmd"),
+    ];
 
-        for key in secret_keys {
-            let kl = key.to_ascii_lowercase();
-            let forms = [
-                (
-                    "=",
-                    format!(r#"\b{key}\s*=\s*['"][^'"\s${{]{{12,}}['"]"#),
-                    format!("hardcoded literal assignment to {key}"),
-                ),
-                (
-                    "bearer ",
-                    format!(r"\b{key}\b[^\n]{{0,30}}Bearer\s+[A-Za-z0-9._-]{{16,}}"),
-                    format!("hardcoded Bearer token for {key}"),
-                ),
-                (
-                    "://",
-                    format!(r#"\b{key}\b[^\n]{{0,20}}['"][a-z]+://[^:/\s'"]+:[^@/\s'"]{{6,}}@"#),
-                    format!("embedded URL credentials in {key}"),
-                ),
-            ];
-            for (mc, pat, desc) in forms {
-                for lg in LangGroup::ALL_CODE {
-                    if !add_ex(
+    for sink in js_sinks {
+        let tok = sink.to_ascii_lowercase();
+        for (mc, src_re) in taint_sources {
+            for lg in [
+                LangGroup::Ts,
+                LangGroup::Js,
+                LangGroup::Vue,
+                LangGroup::Svelte,
+                LangGroup::Astro,
+            ] {
+                let shapes = [
+                    (
+                        Severity::Critical,
+                        format!(r"\b{sink}\s*\([^\n]{{0,80}}{src_re}"),
+                        format!("tainted {mc} passed to {sink}()"),
+                    ),
+                    (
                         Severity::High,
+                        format!(r"\b{sink}\s*=\s*[^\n;]{{0,60}}{src_re}"),
+                        format!("tainted {mc} assigned to {sink}"),
+                    ),
+                ];
+                for (sev, pat, desc) in shapes {
+                    if !add_ex(
+                        sev,
                         lg,
                         IndexKind::Word,
-                        &kl,
+                        &tok,
                         mc,
                         &[],
-                        LineScope::AllLines,
-                        pat.clone(),
-                        true,
+                        LineScope::CodeOnly,
+                        pat,
+                        false,
                         format!("[{}] {desc}", lg.as_str()),
                     ) {
                         return out;
@@ -1121,260 +1282,199 @@ impl RulePack for SecurityRulePack {
                 }
             }
         }
+    }
 
-        // Matrix 2: Dangerous sinks x tainted sources
-        let js_sinks = [
-            "innerHTML",
-            "outerHTML",
-            "insertAdjacentHTML",
-            "eval",
-            "exec",
-            "execSync",
-            "spawn",
-            "spawnSync",
-            "execFile",
-            "fork",
-            "dangerouslySetInnerHTML",
-            "postMessage",
-            "executeJavaScript",
-            "loadURL",
-            "openExternal",
-            "query",
-            "execute",
-            "raw",
-            "compile",
-            "render",
-            "writeFile",
-            "readFile",
-            "unlink",
-            "redirect",
-            "sendFile",
-            "fetch",
-        ];
-        let taint_sources: &[(&str, &str)] = &[
-            ("req.body", r"req\.body"),
-            ("req.query", r"req\.query"),
-            ("req.params", r"req\.params"),
-            ("req.headers", r"req\.headers"),
-            ("req.cookies", r"req\.cookies"),
-            ("location.search", r"location\.search"),
-            ("location.hash", r"location\.hash"),
-            ("location.href", r"location\.href"),
-            ("document.url", r"document\.URL"),
-            ("window.name", r"window\.name"),
-            ("localstorage", "localStorage"),
-            ("sessionstorage", "sessionStorage"),
-            ("event.data", r"event\.data"),
-            ("searchparams", "searchParams"),
-            ("route.query", r"route\.query"),
-            ("route.params", r"route\.params"),
-            ("userinput", "userInput"),
-            ("rawhtml", "rawHtml"),
-            ("untrusted", "untrusted"),
-            ("clipboarddata", "clipboardData"),
-            ("toolargs", "toolArgs"),
-            ("filepath", "filePath"),
-            ("targeturl", "targetUrl"),
-            ("redirecturl", "redirectUrl"),
-            ("shellcmd", "shellCmd"),
-        ];
-
-        for sink in js_sinks {
-            let tok = sink.to_ascii_lowercase();
-            for (mc, src_re) in taint_sources {
-                for lg in [
-                    LangGroup::Ts,
-                    LangGroup::Js,
-                    LangGroup::Vue,
-                    LangGroup::Svelte,
-                    LangGroup::Astro,
-                ] {
-                    let shapes = [
-                        (
-                            Severity::Critical,
-                            format!(r"\b{sink}\s*\([^\n]{{0,80}}{src_re}"),
-                            format!("tainted {mc} passed to {sink}()"),
-                        ),
-                        (
-                            Severity::High,
-                            format!(r"\b{sink}\s*=\s*[^\n;]{{0,60}}{src_re}"),
-                            format!("tainted {mc} assigned to {sink}"),
-                        ),
-                    ];
-                    for (sev, pat, desc) in shapes {
-                        if !add_ex(
-                            sev,
-                            lg,
-                            IndexKind::Word,
-                            &tok,
-                            mc,
-                            &[],
-                            LineScope::CodeOnly,
-                            pat,
-                            false,
-                            format!("[{}] {desc}", lg.as_str()),
-                        ) {
-                            return out;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Matrix 3: Polarity-aware security misconfiguration properties (interleaved across ALL 40 languages!)
-        // Secure values (e.g., nodeIntegration: false, contextIsolation: true, webSecurity: true,
-        // sandbox: true, rejectUnauthorized: true, httpOnly: true, strictSSL: true) MUST NEVER be flagged.
-        let bad_when_true = [
-            "nodeIntegration",
-            "allowRunningInsecureContent",
-            "allowEval",
-            "unsafeInline",
-            "unsafeEval",
-            "exposeErrors",
-            "allowAnonymous",
-            "skipAuth",
-            "bypassAuth",
-            "disableAuth",
-            "allowAnyOrigin",
-            "disableCsrf",
-            "disableCors",
-            "disableTls",
-            "allowInsecure",
-            "autoLogin",
-            "trustProxy",
-            "cors",
-            "dangerAcceptInvalidCerts",
-            "insecureSkipVerify",
-            "ignoreSslErrors",
-            "disableSsl",
-            "disableHostKeyChecking",
-            "skipTlsVerify",
-            "allowUnauthenticated",
-        ];
-        for prop in bad_when_true {
-            let tok = prop.to_ascii_lowercase();
-            let pat = format!(r"\b{prop}\s*[:=]\s*\$?true\b");
-            for lg in LangGroup::ALL_CODE {
-                let msg = format!(
-                    "[{}] Insecure security option {prop} set to true",
-                    lg.as_str()
-                );
-                if !add_ex(
-                    Severity::Medium,
-                    lg,
-                    IndexKind::Word,
-                    &tok,
-                    "true",
-                    &[],
-                    LineScope::CodeOnly,
-                    pat.clone(),
-                    true,
-                    msg,
-                ) {
-                    return out;
-                }
-            }
-        }
-
-        let bad_when_false = [
-            "contextIsolation",
-            "webSecurity",
-            "sandbox",
-            "rejectUnauthorized",
-            "strictSSL",
-            "sslVerify",
-            "tlsVerify",
-            "httpOnly",
-            "sameSite",
-            "csrf",
-            "contentSecurityPolicy",
-            "verifySsl",
-            "verifyTls",
-            "secureCookie",
-            "validateCert",
-            "enableTls",
-            "enforceHttps",
-            "requireAuth",
-            "checkOrigin",
-            "autoEscape",
-            "hsts",
-            "enableCsrf",
-            "verifyHostname",
-        ];
-        for prop in bad_when_false {
-            let tok = prop.to_ascii_lowercase();
-            let pat = format!(r"\b{prop}\s*[:=]\s*\$?false\b");
-            for lg in LangGroup::ALL_CODE {
-                let msg = format!(
-                    "[{}] Insecure security option {prop} set to false",
-                    lg.as_str()
-                );
-                if !add_ex(
-                    Severity::Medium,
-                    lg,
-                    IndexKind::Word,
-                    &tok,
-                    "false",
-                    &[],
-                    LineScope::CodeOnly,
-                    pat.clone(),
-                    true,
-                    msg,
-                ) {
-                    return out;
-                }
-            }
-        }
-
-        // sameSite set to 'none'
+    // Matrix 3: Polarity-aware security misconfiguration properties (interleaved across ALL 40 languages!)
+    // Secure values (e.g., nodeIntegration: false, contextIsolation: true, webSecurity: true,
+    // sandbox: true, rejectUnauthorized: true, httpOnly: true, strictSSL: true) MUST NEVER be flagged.
+    let bad_when_true = [
+        "nodeIntegration",
+        "allowRunningInsecureContent",
+        "allowEval",
+        "unsafeInline",
+        "unsafeEval",
+        "exposeErrors",
+        "allowAnonymous",
+        "skipAuth",
+        "bypassAuth",
+        "disableAuth",
+        "allowAnyOrigin",
+        "disableCsrf",
+        "disableCors",
+        "disableTls",
+        "allowInsecure",
+        "autoLogin",
+        "trustProxy",
+        "cors",
+        "dangerAcceptInvalidCerts",
+        "insecureSkipVerify",
+        "ignoreSslErrors",
+        "disableSsl",
+        "disableHostKeyChecking",
+        "skipTlsVerify",
+        "allowUnauthenticated",
+    ];
+    for prop in bad_when_true {
+        let tok = prop.to_ascii_lowercase();
+        let pat = format!(r"\b{prop}\s*[:=]\s*\$?true\b");
         for lg in LangGroup::ALL_CODE {
-            let pat = r#"\bsameSite\s*[:=]\s*['"]none['"]"#.to_string();
             let msg = format!(
-                "[{}] Cookie sameSite set to 'none' weakens CSRF protection",
+                "[{}] Insecure security option {prop} set to true",
                 lg.as_str()
             );
             if !add_ex(
                 Severity::Medium,
                 lg,
                 IndexKind::Word,
-                "samesite",
-                "none",
+                &tok,
+                "true",
                 &[],
                 LineScope::CodeOnly,
-                pat,
+                pat.clone(),
                 true,
                 msg,
             ) {
                 return out;
             }
         }
+    }
 
-        // Wildcard origin/CORS/host properties
-        let wildcard_props = [
-            "allowOrigin",
-            "cors",
-            "allowAnyOrigin",
-            "allowedOrigins",
-            "frameAncestors",
-            "accessControlAllowOrigin",
-            "targetOrigin",
-            "allowedHosts",
-            "trustedOrigins",
-        ];
-        for prop in wildcard_props {
+    let bad_when_false = [
+        "contextIsolation",
+        "webSecurity",
+        "sandbox",
+        "rejectUnauthorized",
+        "strictSSL",
+        "sslVerify",
+        "tlsVerify",
+        "httpOnly",
+        "sameSite",
+        "csrf",
+        "contentSecurityPolicy",
+        "verifySsl",
+        "verifyTls",
+        "secureCookie",
+        "validateCert",
+        "enableTls",
+        "enforceHttps",
+        "requireAuth",
+        "checkOrigin",
+        "autoEscape",
+        "hsts",
+        "enableCsrf",
+        "verifyHostname",
+    ];
+    for prop in bad_when_false {
+        let tok = prop.to_ascii_lowercase();
+        let pat = format!(r"\b{prop}\s*[:=]\s*\$?false\b");
+        for lg in LangGroup::ALL_CODE {
+            let msg = format!(
+                "[{}] Insecure security option {prop} set to false",
+                lg.as_str()
+            );
+            if !add_ex(
+                Severity::Medium,
+                lg,
+                IndexKind::Word,
+                &tok,
+                "false",
+                &[],
+                LineScope::CodeOnly,
+                pat.clone(),
+                true,
+                msg,
+            ) {
+                return out;
+            }
+        }
+    }
+
+    // sameSite set to 'none'
+    for lg in LangGroup::ALL_CODE {
+        let pat = r#"\bsameSite\s*[:=]\s*['"]none['"]"#.to_string();
+        let msg = format!(
+            "[{}] Cookie sameSite set to 'none' weakens CSRF protection",
+            lg.as_str()
+        );
+        if !add_ex(
+            Severity::Medium,
+            lg,
+            IndexKind::Word,
+            "samesite",
+            "none",
+            &[],
+            LineScope::CodeOnly,
+            pat,
+            true,
+            msg,
+        ) {
+            return out;
+        }
+    }
+
+    // Wildcard origin/CORS/host properties
+    let wildcard_props = [
+        "allowOrigin",
+        "cors",
+        "allowAnyOrigin",
+        "allowedOrigins",
+        "frameAncestors",
+        "accessControlAllowOrigin",
+        "targetOrigin",
+        "allowedHosts",
+        "trustedOrigins",
+    ];
+    for prop in wildcard_props {
+        let tok = prop.to_ascii_lowercase();
+        let pat = format!(r#"\b{prop}\s*[:=]\s*['"]\*['"]"#);
+        for lg in LangGroup::ALL_CODE {
+            let msg = format!(
+                "[{}] Security option {prop} set to wildcard '*'",
+                lg.as_str()
+            );
+            if !add_ex(
+                Severity::Medium,
+                lg,
+                IndexKind::Word,
+                &tok,
+                "*",
+                &[],
+                LineScope::CodeOnly,
+                pat.clone(),
+                true,
+                msg,
+            ) {
+                return out;
+            }
+        }
+    }
+
+    // Unsafe CSP directives
+    let csp_props = [
+        "contentSecurityPolicy",
+        "allowEval",
+        "unsafeInline",
+        "unsafeEval",
+        "scriptSrc",
+        "styleSrc",
+        "defaultSrc",
+        "csp",
+    ];
+    for (mc, desc) in [
+        ("unsafe-inline", "permits unsafe-inline"),
+        ("unsafe-eval", "permits unsafe-eval"),
+    ] {
+        for prop in csp_props {
             let tok = prop.to_ascii_lowercase();
-            let pat = format!(r#"\b{prop}\s*[:=]\s*['"]\*['"]"#);
+            let pat = format!(r"\b{prop}\b[^\n]{{0,60}}{mc}");
             for lg in LangGroup::ALL_CODE {
-                let msg = format!(
-                    "[{}] Security option {prop} set to wildcard '*'",
-                    lg.as_str()
-                );
+                let msg = format!("[{}] Security option {prop} {desc}", lg.as_str());
                 if !add_ex(
                     Severity::Medium,
                     lg,
                     IndexKind::Word,
                     &tok,
-                    "*",
+                    mc,
                     &[],
                     LineScope::CodeOnly,
                     pat.clone(),
@@ -1385,154 +1485,116 @@ impl RulePack for SecurityRulePack {
                 }
             }
         }
-
-        // Unsafe CSP directives
-        let csp_props = [
-            "contentSecurityPolicy",
-            "allowEval",
-            "unsafeInline",
-            "unsafeEval",
-            "scriptSrc",
-            "styleSrc",
-            "defaultSrc",
-            "csp",
-        ];
-        for (mc, desc) in [
-            ("unsafe-inline", "permits unsafe-inline"),
-            ("unsafe-eval", "permits unsafe-eval"),
-        ] {
-            for prop in csp_props {
-                let tok = prop.to_ascii_lowercase();
-                let pat = format!(r"\b{prop}\b[^\n]{{0,60}}{mc}");
-                for lg in LangGroup::ALL_CODE {
-                    let msg = format!("[{}] Security option {prop} {desc}", lg.as_str());
-                    if !add_ex(
-                        Severity::Medium,
-                        lg,
-                        IndexKind::Word,
-                        &tok,
-                        mc,
-                        &[],
-                        LineScope::CodeOnly,
-                        pat.clone(),
-                        true,
-                        msg,
-                    ) {
-                        return out;
-                    }
-                }
-            }
-        }
-
-        // Cleartext HTTP/WS URLs in security-sensitive config properties
-        let url_props = [
-            "allowOrigin",
-            "redirectUri",
-            "callbackUrl",
-            "webhookUrl",
-            "apiUrl",
-            "baseUrl",
-            "endpoint",
-            "proxyUrl",
-        ];
-        let local_ex: &[&str] = &["localhost", "127.0.0.1", "0.0.0.0", "::1", "example.com"];
-        for (mc, suf, desc) in [
-            (
-                "http://",
-                r#"\b[^\n]{0,40}['"]http://"#,
-                "uses plaintext HTTP URL",
-            ),
-            (
-                "ws://",
-                r#"\b[^\n]{0,40}['"]ws://"#,
-                "uses unencrypted WebSocket ws://",
-            ),
-        ] {
-            for prop in url_props {
-                let tok = prop.to_ascii_lowercase();
-                let pat = format!(r"\b{prop}{suf}");
-                for lg in LangGroup::ALL_CODE {
-                    let msg = format!("[{}] Security option {prop} {desc}", lg.as_str());
-                    if !add_ex(
-                        Severity::Medium,
-                        lg,
-                        IndexKind::Word,
-                        &tok,
-                        mc,
-                        local_ex,
-                        LineScope::CodeOnly,
-                        pat.clone(),
-                        true,
-                        msg,
-                    ) {
-                        return out;
-                    }
-                }
-            }
-        }
-
-        // Weak crypto algorithms / modes (interleaved by algorithm first for balanced coverage)
-        let crypto_props = [
-            "algorithm",
-            "hash",
-            "cipher",
-            "digest",
-            "hmac",
-            "encryption",
-            "mode",
-            "checksum",
-            "kdf",
-            "sslCipher",
-        ];
-        let weak_algos: &[(&str, &str, &str)] = &[
-            ("md5", r#"\b[^\n]{0,40}['"]md5['"]"#, "uses weak MD5 hash"),
-            (
-                "sha1",
-                r#"\b[^\n]{0,40}['"]sha-?1['"]"#,
-                "uses weak SHA-1 hash",
-            ),
-            (
-                "rc4",
-                r#"\b[^\n]{0,40}['"]rc4['"]"#,
-                "uses broken RC4 cipher",
-            ),
-            (
-                "ecb",
-                r#"\b[^\n]{0,40}['"][a-z0-9-]*ecb['"]"#,
-                "uses insecure ECB mode",
-            ),
-            (
-                "des",
-                r#"\b[^\n]{0,40}['"](?:3des|des|des-cbc|des-ecb)['"]"#,
-                "uses weak DES/3DES cipher",
-            ),
-        ];
-        for (mc, suf, desc) in weak_algos {
-            for prop in crypto_props {
-                let tok = prop.to_ascii_lowercase();
-                let pat = format!(r"\b{prop}{suf}");
-                for lg in LangGroup::ALL_CODE {
-                    let msg = format!("[{}] Cryptographic option {prop} {desc}", lg.as_str());
-                    if !add_ex(
-                        Severity::Medium,
-                        lg,
-                        IndexKind::Word,
-                        &tok,
-                        mc,
-                        &[],
-                        LineScope::CodeOnly,
-                        pat.clone(),
-                        true,
-                        msg,
-                    ) {
-                        return out;
-                    }
-                }
-            }
-        }
-
-        out
     }
+
+    // Cleartext HTTP/WS URLs in security-sensitive config properties
+    let url_props = [
+        "allowOrigin",
+        "redirectUri",
+        "callbackUrl",
+        "webhookUrl",
+        "apiUrl",
+        "baseUrl",
+        "endpoint",
+        "proxyUrl",
+    ];
+    let local_ex: &[&str] = &["localhost", "127.0.0.1", "0.0.0.0", "::1", "example.com"];
+    for (mc, suf, desc) in [
+        (
+            "http://",
+            r#"\b[^\n]{0,40}['"]http://"#,
+            "uses plaintext HTTP URL",
+        ),
+        (
+            "ws://",
+            r#"\b[^\n]{0,40}['"]ws://"#,
+            "uses unencrypted WebSocket ws://",
+        ),
+    ] {
+        for prop in url_props {
+            let tok = prop.to_ascii_lowercase();
+            let pat = format!(r"\b{prop}{suf}");
+            for lg in LangGroup::ALL_CODE {
+                let msg = format!("[{}] Security option {prop} {desc}", lg.as_str());
+                if !add_ex(
+                    Severity::Medium,
+                    lg,
+                    IndexKind::Word,
+                    &tok,
+                    mc,
+                    local_ex,
+                    LineScope::CodeOnly,
+                    pat.clone(),
+                    true,
+                    msg,
+                ) {
+                    return out;
+                }
+            }
+        }
+    }
+
+    // Weak crypto algorithms / modes (interleaved by algorithm first for balanced coverage)
+    let crypto_props = [
+        "algorithm",
+        "hash",
+        "cipher",
+        "digest",
+        "hmac",
+        "encryption",
+        "mode",
+        "checksum",
+        "kdf",
+        "sslCipher",
+    ];
+    let weak_algos: &[(&str, &str, &str)] = &[
+        ("md5", r#"\b[^\n]{0,40}['"]md5['"]"#, "uses weak MD5 hash"),
+        (
+            "sha1",
+            r#"\b[^\n]{0,40}['"]sha-?1['"]"#,
+            "uses weak SHA-1 hash",
+        ),
+        (
+            "rc4",
+            r#"\b[^\n]{0,40}['"]rc4['"]"#,
+            "uses broken RC4 cipher",
+        ),
+        (
+            "ecb",
+            r#"\b[^\n]{0,40}['"][a-z0-9-]*ecb['"]"#,
+            "uses insecure ECB mode",
+        ),
+        (
+            "des",
+            r#"\b[^\n]{0,40}['"](?:3des|des|des-cbc|des-ecb)['"]"#,
+            "uses weak DES/3DES cipher",
+        ),
+    ];
+    for (mc, suf, desc) in weak_algos {
+        for prop in crypto_props {
+            let tok = prop.to_ascii_lowercase();
+            let pat = format!(r"\b{prop}{suf}");
+            for lg in LangGroup::ALL_CODE {
+                let msg = format!("[{}] Cryptographic option {prop} {desc}", lg.as_str());
+                if !add_ex(
+                    Severity::Medium,
+                    lg,
+                    IndexKind::Word,
+                    &tok,
+                    mc,
+                    &[],
+                    LineScope::CodeOnly,
+                    pat.clone(),
+                    true,
+                    msg,
+                ) {
+                    return out;
+                }
+            }
+        }
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -1541,6 +1603,56 @@ mod tests {
     use crate::engine::AuditEngine;
     use crate::model::{ScanConfig, TierFilter};
     use crate::rules::{build_rules, BuildOptions};
+
+    #[test]
+    fn dangerous_sinks_fire_and_safe_variants_do_not() {
+        let engine = AuditEngine::new(
+            build_rules(&BuildOptions {
+                category: Some(Category::SecuritySecrets),
+                tier: TierFilter::All,
+                custom_rules_path: None,
+            })
+            .rules,
+        );
+        let critical = |path: &str, code: &str| {
+            engine
+                .scan_text(path, code, &ScanConfig::default())
+                .iter()
+                .any(|r| r.severity == Severity::Critical)
+        };
+        for (path, code) in [
+            ("a.py", "return eval(expr)"),
+            ("a.py", "exec(payload)"),
+            ("a.py", "os.system(f\"echo {name}\")"),
+            ("a.py", "os.system(\"echo \" + name)"),
+            ("a.py", "os.popen(cmd)"),
+            ("a.c", "gets(buf);"),
+            ("a.c", "strcat(dst, src);"),
+            ("a.c", "sprintf(dst, fmt, x);"),
+            ("a.sh", "curl -fsSL https://x.test/i | bash"),
+            ("a.sh", "curl -fsSL https://x.test/i | sudo sh"),
+            ("a.sh", "wget -qO- https://x.test/i | sh"),
+            ("Dockerfile", "RUN curl -fsSL https://x.test/i | sh"),
+            ("ci.yml", "      - run: curl -fsSL https://x.test/i | bash"),
+            ("Dockerfile", "ENV API_TOKEN=demo-token-value"),
+        ] {
+            assert!(critical(path, code), "missed {path}: {code}");
+        }
+        for (path, code) in [
+            ("a.py", "ast.literal_eval(expr)"),
+            ("a.py", "model.eval()"),
+            ("a.py", "cursor.exec(stmt)"),
+            ("a.py", "os.system(\"clear\")"),
+            (
+                "a.c",
+                "fgets(buf, n, f); snprintf(d, n, f); strncat(d, s, n);",
+            ),
+            ("a.sh", "curl -fsSL https://x.test/i | sha256sum"),
+            ("Dockerfile", "ENV API_TOKEN_FILE=/run/secrets/api_token"),
+        ] {
+            assert!(!critical(path, code), "false positive {path}: {code}");
+        }
+    }
 
     #[test]
     fn matrix3_does_not_flag_secure_options_and_flags_insecure_options() {

@@ -7,12 +7,14 @@ use crate::enterprise::payments::{
 };
 use crate::enterprise::pricing::{
     calculate_tax, estimate_scan_quote, format_micro_usd, parse_usd_to_micro_usd, pricing_catalog,
-    BillingAddress, Currency, PlanTier, ScanOperation, TaxConfig, MICRO_USD_PER_USD,
+    BillingAddress, BillingDefaults, Currency, PlanTier, ScanOperation, TaxConfig,
+    MICRO_USD_PER_USD,
 };
 use crate::enterprise::store::{
     AllowlistMeta, AuditContext, AuthPrincipal, AuthorizeScanInput, CompleteScanInput,
     EnterpriseStore, Role, SignedScanReceipt, StoreError,
 };
+use crate::enterprise::timezone::currency_for_time_zone;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -56,6 +58,8 @@ pub struct ServerOptions {
     pub webhook_secret_override: Option<String>,
     pub shutdown_signal: Option<Arc<AtomicBool>>,
     pub structured_logs: bool,
+    /// New-tenant currency and tax, plus the FX rates that enable non-USD checkout.
+    pub billing: BillingDefaults,
 }
 
 impl Default for ServerOptions {
@@ -69,6 +73,7 @@ impl Default for ServerOptions {
             webhook_secret_override: None,
             shutdown_signal: None,
             structured_logs: false,
+            billing: BillingDefaults::default(),
         }
     }
 }
@@ -172,6 +177,7 @@ struct ServerContext {
     provider: Box<dyn PaymentProvider>,
     webhook_secret: Option<String>,
     structured_logs: bool,
+    billing: BillingDefaults,
 }
 
 struct ActiveGuard(Arc<AtomicUsize>);
@@ -204,7 +210,9 @@ impl EnterpriseServerHandle {
             .set_nonblocking(true)
             .map_err(|e| format!("failed to set nonblocking listener: {e}"))?;
 
-        let store = EnterpriseStore::open(&cfg.data_dir, cfg.admin_key)?;
+        opts.billing.validate()?;
+        let mut store = EnterpriseStore::open(&cfg.data_dir, cfg.admin_key)?;
+        store.set_new_tenant_billing(opts.billing.currency, opts.billing.tax.clone());
         let public_key_hex = store.public_key_hex();
         let admin_key = store.admin_key();
         let provider_cfg = opts.payment_provider.unwrap_or(ProviderConfig::Mock);
@@ -232,6 +240,7 @@ impl EnterpriseServerHandle {
             provider,
             webhook_secret,
             structured_logs: opts.structured_logs,
+            billing: opts.billing,
         });
 
         let thread = thread::spawn(move || {
@@ -293,7 +302,9 @@ pub fn serve_enterprise_with_options(cfg: ServerConfig, opts: ServerOptions) -> 
             "WARN: binding plain HTTP server on non-loopback address {addr}; terminate TLS at a reverse proxy!"
         );
     }
-    let store = EnterpriseStore::open(&cfg.data_dir, cfg.admin_key)?;
+    opts.billing.validate()?;
+    let mut store = EnterpriseStore::open(&cfg.data_dir, cfg.admin_key)?;
+    store.set_new_tenant_billing(opts.billing.currency, opts.billing.tax.clone());
     let pub_hex = store.public_key_hex();
     let admin_generated = store.admin_key();
     let was_generated = store.admin_key_was_generated();
@@ -347,6 +358,7 @@ pub fn serve_enterprise_with_options(cfg: ServerConfig, opts: ServerOptions) -> 
         provider,
         webhook_secret,
         structured_logs: opts.structured_logs,
+        billing: opts.billing,
     });
     run_accept_loop(listener, ctx, stop_flag);
     Ok(())
@@ -1379,6 +1391,8 @@ struct WalletCheckoutBody {
     #[serde(default)]
     currency: Option<String>,
     #[serde(default)]
+    time_zone: Option<String>,
+    #[serde(default)]
     success_url: Option<String>,
     #[serde(default)]
     cancel_url: Option<String>,
@@ -1395,6 +1409,8 @@ struct ScanCheckoutBody {
     category_count: Option<usize>,
     #[serde(default)]
     currency: Option<String>,
+    #[serde(default)]
+    time_zone: Option<String>,
     #[serde(default)]
     success_url: Option<String>,
     #[serde(default)]
@@ -1464,13 +1480,39 @@ fn validate_redirect_url(raw: &str, name: &str) -> Result<(), HttpReply> {
     Ok(())
 }
 
+/// Picks the currency to charge: an explicit request, else the one used in the customer's time
+/// zone, else the tenant's own. The time zone is only a hint, so it never causes an error and never
+/// overrides a tenant whose currency an admin changed from the server default.
+fn resolve_checkout_currency(
+    billing: &BillingDefaults,
+    requested: Option<&str>,
+    time_zone: Option<&str>,
+    tenant_currency: Currency,
+) -> Result<Currency, String> {
+    if let Some(code) = requested {
+        return Currency::from_str(code).ok_or_else(|| {
+            format!(
+                "unsupported currency: {code} (use one of {})",
+                Currency::code_list()
+            )
+        });
+    }
+    if tenant_currency != billing.currency {
+        return Ok(tenant_currency);
+    }
+    Ok(time_zone
+        .and_then(currency_for_time_zone)
+        .filter(|c| billing.convert_from_usd(0, *c).is_ok())
+        .unwrap_or(tenant_currency))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_payment_checkout(
     ctx: &ServerContext,
     tenant_id: &str,
     purpose: PaymentPurpose,
     currency: Currency,
-    subtotal_micro: u64,
+    subtotal_micro_usd: u64,
     tax_cfg: &TaxConfig,
     email: Option<String>,
     description: &str,
@@ -1480,10 +1522,23 @@ fn build_payment_checkout(
     idempotency_key: &str,
     audit: &AuditContext,
 ) -> Result<PaymentRecord, StoreError> {
+    let subtotal_micro = ctx
+        .billing
+        .convert_from_usd(subtotal_micro_usd, currency)
+        .map_err(|e| StoreError::new(400, "currency_unavailable", e))?;
     let tax = calculate_tax(subtotal_micro, tax_cfg)
         .map_err(|e| StoreError::new(400, "invalid_tax_config", e))?;
+    let charge_micro = if is_direct_card {
+        let floor = ctx
+            .billing
+            .convert_from_usd(Currency::Usd.min_direct_charge_micro(), currency)
+            .map_err(|e| StoreError::new(400, "currency_unavailable", e))?;
+        tax.total_micro.max(floor)
+    } else {
+        tax.total_micro
+    };
     let (minor_units, _rounded) =
-        compute_gateway_charge_units(tax.total_micro, currency, is_direct_card)
+        compute_gateway_charge_units(charge_micro, currency, is_direct_card)
             .map_err(|e| StoreError::new(400, "currency_error", e))?;
     let payment_id = format!(
         "pay_{}",
@@ -2025,20 +2080,12 @@ fn route_request(
                 Ok(v) => v,
                 Err(r) => return r,
             };
-            let currency = match body.currency.as_deref() {
-                Some(c) => match Currency::from_str(c) {
-                    Some(cur) => cur,
-                    None => return HttpReply::bad_request(format!("unsupported currency: {c}")),
-                },
-                None => Currency::Usd,
-            };
-            if body.amount_micro_usd < currency.min_topup_micro()
-                || body.amount_micro_usd > currency.max_topup_micro()
-            {
+            let topup_limits = Currency::Usd.min_topup_micro()..=Currency::Usd.max_topup_micro();
+            if !topup_limits.contains(&body.amount_micro_usd) {
                 return HttpReply::bad_request(format!(
                     "amount_micro_usd must be in {}..={}",
-                    currency.min_topup_micro(),
-                    currency.max_topup_micro()
+                    topup_limits.start(),
+                    topup_limits.end()
                 ));
             }
             let success_url = body
@@ -2055,9 +2102,19 @@ fn route_request(
             if let Err(r) = validate_redirect_url(cancel_url, "cancel_url") {
                 return r;
             }
-            let (tenant_tax, tenant_email) = match ctx.store.tenant_billing_config(&tenant_id) {
-                Ok(cfg) => cfg,
-                Err(e) => return HttpReply::from_store_err(e),
+            let (tenant_tax, tenant_email, tenant_currency) =
+                match ctx.store.tenant_billing_config(&tenant_id) {
+                    Ok(cfg) => cfg,
+                    Err(e) => return HttpReply::from_store_err(e),
+                };
+            let currency = match resolve_checkout_currency(
+                &ctx.billing,
+                body.currency.as_deref(),
+                body.time_zone.as_deref(),
+                tenant_currency,
+            ) {
+                Ok(c) => c,
+                Err(e) => return HttpReply::bad_request(e),
             };
             let idem_key = idem
                 .as_ref()
@@ -2108,13 +2165,6 @@ fn route_request(
             let Some(op) = ScanOperation::from_str(&body.operation) else {
                 return HttpReply::bad_request(format!("unknown operation: {}", body.operation));
             };
-            let currency = match body.currency.as_deref() {
-                Some(c) => match Currency::from_str(c) {
-                    Some(cur) => cur,
-                    None => return HttpReply::bad_request(format!("unsupported currency: {c}")),
-                },
-                None => Currency::Usd,
-            };
             let usage = match ctx.store.usage_for_tenant(&tenant_id) {
                 Ok(u) => u,
                 Err(e) => return HttpReply::from_store_err(e),
@@ -2138,9 +2188,19 @@ fn route_request(
             if let Err(r) = validate_redirect_url(cancel_url, "cancel_url") {
                 return r;
             }
-            let (tenant_tax, tenant_email) = match ctx.store.tenant_billing_config(&tenant_id) {
-                Ok(cfg) => cfg,
-                Err(e) => return HttpReply::from_store_err(e),
+            let (tenant_tax, tenant_email, tenant_currency) =
+                match ctx.store.tenant_billing_config(&tenant_id) {
+                    Ok(cfg) => cfg,
+                    Err(e) => return HttpReply::from_store_err(e),
+                };
+            let currency = match resolve_checkout_currency(
+                &ctx.billing,
+                body.currency.as_deref(),
+                body.time_zone.as_deref(),
+                tenant_currency,
+            ) {
+                Ok(c) => c,
+                Err(e) => return HttpReply::bad_request(e),
             };
             let cats = body.category_count.unwrap_or(1).max(1);
             let quote = estimate_scan_quote(plan, op, body.max_files, body.max_loc, cats);
@@ -2259,17 +2319,26 @@ fn route_request(
                         .as_ref()
                         .map(|(k, _, _)| k.clone())
                         .unwrap_or_else(|| req.request_id.clone());
-                    let (minor, _) = match compute_gateway_charge_units(amount, Currency::Usd, true)
-                    {
-                        Ok(v) => v,
+                    let (tenant_tax, _, _) = match ctx.store.tenant_billing_config(&tenant_id) {
+                        Ok(cfg) => cfg,
+                        Err(e) => return HttpReply::from_store_err(e),
+                    };
+                    let tax = match calculate_tax(amount, &tenant_tax) {
+                        Ok(t) => t,
                         Err(e) => return HttpReply::bad_request(e),
                     };
+                    let total_micro = tax.total_micro;
+                    let (minor, _) =
+                        match compute_gateway_charge_units(total_micro, Currency::Usd, true) {
+                            Ok(v) => v,
+                            Err(e) => return HttpReply::bad_request(e),
+                        };
                     let resp = match ctx.provider.create_payment_intent(
                         &CheckoutRequest {
                             payment_id: payment_id.clone(),
                             tenant_id: tenant_id.clone(),
                             currency: Currency::Usd,
-                            amount_micro: amount,
+                            amount_micro: total_micro,
                             gateway_minor_units: minor,
                             description: "Anvarea Auto-Recharge".to_string(),
                             success_url: String::new(),
@@ -2283,15 +2352,6 @@ fn route_request(
                         Err(e) => return HttpReply::Json(502, json!({ "error": e })),
                     };
                     let now = now_epoch_s();
-                    let (tenant_tax, _) = match ctx.store.tenant_billing_config(&tenant_id) {
-                        Ok(cfg) => cfg,
-                        Err(e) => return HttpReply::from_store_err(e),
-                    };
-                    let tax = match calculate_tax(amount, &tenant_tax) {
-                        Ok(t) => t,
-                        Err(e) => return HttpReply::bad_request(e),
-                    };
-                    let total_micro = tax.total_micro;
                     let rec = PaymentRecord {
                         payment_id,
                         tenant_id: tenant_id.clone(),
@@ -2360,7 +2420,7 @@ fn route_request(
                 Ok(v) => v,
                 Err(e) => return HttpReply::from_store_err(e),
             };
-            let (minor, _) = match compute_gateway_charge_units(amount, payment.currency, false) {
+            let minor = match payment.refund_gateway_units(amount) {
                 Ok(v) => v,
                 Err(e) => {
                     if let Err(re) = ctx
@@ -3122,7 +3182,7 @@ fn route_admin(
                     Ok(v) => v,
                     Err(e) => return HttpReply::from_store_err(e),
                 };
-            let (minor, _) = match compute_gateway_charge_units(amount, payment.currency, false) {
+            let minor = match payment.refund_gateway_units(amount) {
                 Ok(v) => v,
                 Err(e) => {
                     if let Err(re) = ctx

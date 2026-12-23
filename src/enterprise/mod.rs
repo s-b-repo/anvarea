@@ -3,6 +3,7 @@ pub mod payments;
 pub mod pricing;
 pub mod server;
 pub mod store;
+pub mod timezone;
 
 pub use client::{
     admin_add_allowlist, admin_add_credits, admin_adjust_credits, admin_backup,
@@ -13,8 +14,8 @@ pub use client::{
     admin_rotate_admin_key, admin_rotate_signing_key, admin_suspend_tenant, admin_update_plan,
     check_config_permissions, send_signed_webhook_raw, verify_offline_license,
     verify_offline_license_with_grace, verify_scan_receipt, verify_scan_receipt_with_keys,
-    verify_with_keyset, ClientConfig, EnterpriseClient, ExtendedClientConfig, PinnedKey,
-    ScanCompletionPayload, VerifiedScanSession,
+    verify_with_keyset, ClientConfig, CurrencyChoice, EnterpriseClient, ExtendedClientConfig,
+    PinnedKey, ScanCompletionPayload, VerifiedScanSession,
 };
 pub use payments::{
     compute_gateway_charge_units, format_credit_note_number, format_sequential_invoice_number,
@@ -27,9 +28,9 @@ pub use payments::{
 pub use pricing::{
     calculate_tax, estimate_scan_quote, format_micro_currency, format_micro_usd,
     format_signed_micro_currency, format_signed_micro_usd, gateway_minor_units_to_micro,
-    micro_to_gateway_minor_units, parse_usd_to_micro_usd, pricing_catalog, BillingAddress,
-    Currency, OperationSpec, PlanSpec, PlanTier, PricingCatalog, RoundingMode, ScanOperation,
-    ScanQuote, TaxBreakdown, TaxConfig, MICRO_USD_PER_USD,
+    micro_to_gateway_minor_units, parse_fx_rate, parse_usd_to_micro_usd, pricing_catalog,
+    BillingAddress, BillingDefaults, Currency, OperationSpec, PlanSpec, PlanTier, PricingCatalog,
+    RoundingMode, ScanOperation, ScanQuote, TaxBreakdown, TaxConfig, MICRO_USD_PER_USD,
 };
 pub use server::{
     serve_enterprise, serve_enterprise_with_options, EnterpriseServerHandle, ServerConfig,
@@ -41,6 +42,8 @@ pub use store::{
     LicenseRecord, Role, SecurityAlert, SignedChallenge, SignedScanPermit, SignedScanReceipt,
     StoreError, TenantInvoice, TenantRecord,
 };
+
+pub use timezone::{currency_for_time_zone, local_time_zone};
 
 #[cfg(test)]
 mod tests {
@@ -588,6 +591,178 @@ mod tests {
             admin_record_dispute(&srv.url(), srv.admin_key(), pay_id, None, Some(false)).unwrap();
         assert_eq!(lost["status"], "chargeback_lost");
         assert!(client.usage().is_err());
+
+        srv.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn settle_by_webhook(srv: &EnterpriseServerHandle, secret: &str, payment: &serde_json::Value) {
+        let pay_id = payment["payment_id"].as_str().unwrap();
+        let body = serde_json::to_vec(&json!({
+            "id": format!("evt_{pay_id}"),
+            "type": "checkout.session.completed",
+            "livemode": false,
+            "data": { "object": { "id": payment["external_id"], "metadata": { "payment_id": pay_id } } }
+        }))
+        .unwrap();
+        let ts = now_epoch_s();
+        let mut signed = format!("{ts}.").into_bytes();
+        signed.extend_from_slice(&body);
+        let sig = format!(
+            "t={ts},v1={}",
+            hex_encode(&hmac_sha256(secret.as_bytes(), &signed))
+        );
+        let (status, resp) = send_signed_webhook_raw(&srv.url(), &sig, &body).unwrap();
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&resp));
+    }
+
+    #[test]
+    fn foreign_currency_is_converted_and_refused_without_a_rate() {
+        const SECRET: &str = "whsec_fx_test_secret_123456";
+        let (ok, cancel) = ("https://example.com/ok", "https://example.com/no");
+        let opts = ServerOptions {
+            webhook_secret_override: Some(SECRET.to_string()),
+            billing: BillingDefaults {
+                currency: Currency::Jpy,
+                tax: TaxConfig {
+                    enabled: true,
+                    rate_bps: 1_000,
+                    ..Default::default()
+                },
+                fx_rates: vec![(Currency::Jpy, 150_000_000)],
+            },
+            ..Default::default()
+        };
+        let (mut srv, dir) = start_test_server_opts("fx", false, false, opts);
+        let tenant =
+            admin_create_tenant(&srv.url(), srv.admin_key(), "FxCo", PlanTier::Growth, 0, 1)
+                .unwrap();
+        let client = make_client_from_tenant(&srv, &tenant, srv.public_key_hex(), None);
+        client.activate_seat("fx").unwrap();
+
+        let err = client
+            .create_wallet_checkout(10_000_000, Currency::Eur, ok, cancel, None)
+            .unwrap_err();
+        assert!(err.contains("exchange rate"), "{err}");
+
+        // $10 of credit at 150 JPY/USD plus 10% tax is 1,650 yen, in the tenant default currency.
+        let co = client
+            .create_wallet_checkout(10_000_000, CurrencyChoice::TenantDefault, ok, cancel, None)
+            .unwrap();
+        assert_eq!(co["currency"], "JPY");
+        assert_eq!(co["gateway_minor_units"], 1_650);
+        settle_by_webhook(&srv, SECRET, &co);
+        assert_eq!(client.usage().unwrap()["credits_micro_usd"], 10_000_000);
+
+        // Refunding the whole payment reverses exactly the credit granted and the yen charged.
+        let refund = client
+            .request_refund(co["payment_id"].as_str().unwrap(), None, "test", None)
+            .unwrap();
+        assert_eq!(refund["refund"]["gateway_minor_units"], 1_650);
+        assert_eq!(client.usage().unwrap()["credits_micro_usd"], 0);
+
+        srv.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkout_currency_follows_the_time_zone_when_a_rate_exists() {
+        let opts = ServerOptions {
+            billing: BillingDefaults {
+                fx_rates: vec![(Currency::Zar, 18_500_000), (Currency::Eur, 920_000)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (mut srv, dir) = start_test_server_opts("tz", false, false, opts);
+        let tenant =
+            admin_create_tenant(&srv.url(), srv.admin_key(), "TzCo", PlanTier::Growth, 0, 1)
+                .unwrap();
+        let client = make_client_from_tenant(&srv, &tenant, srv.public_key_hex(), None);
+        let zone = |tz: &str| CurrencyChoice::FromTimeZone(tz.to_string());
+        let (ok, cancel) = ("https://example.com/ok", "https://example.com/no");
+        for (choice, currency, units) in [
+            (zone("Africa/Johannesburg"), "ZAR", 18_500),
+            (zone("Europe/Paris"), "EUR", 920),
+            (zone("Asia/Tokyo"), "USD", 1_000), // no JPY rate configured
+            (zone("UTC"), "USD", 1_000),
+            (CurrencyChoice::Explicit(Currency::Eur), "EUR", 920),
+        ] {
+            let co = client
+                .create_wallet_checkout(10_000_000, choice.clone(), ok, cancel, None)
+                .unwrap();
+            assert_eq!(co["currency"], currency, "{choice:?}");
+            assert_eq!(co["gateway_minor_units"], units, "{choice:?}");
+        }
+        // Direct card charges are raised to the equivalent of $0.50, not to 0.50 rand.
+        let co = client
+            .create_scan_checkout(
+                ScanOperation::Snippet,
+                1,
+                1,
+                1,
+                Currency::Zar,
+                ok,
+                cancel,
+                None,
+            )
+            .unwrap();
+        assert_eq!(co["gateway_minor_units"], 925);
+
+        // A currency chosen by an admin beats the time zone.
+        let path = format!(
+            "/v1/admin/tenants/{}",
+            tenant["tenant_id"].as_str().unwrap()
+        );
+        let (status, _) = http_request_raw(
+            &srv.url(),
+            "PATCH",
+            &path,
+            Some(srv.admin_key()),
+            Some(&json!({ "currency": "EUR" })),
+        )
+        .unwrap();
+        assert_eq!(status, 200);
+        let co = client
+            .create_wallet_checkout(10_000_000, zone("Africa/Johannesburg"), ok, cancel, None)
+            .unwrap();
+        assert_eq!(co["currency"], "EUR");
+
+        srv.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_recharge_charges_the_taxed_total() {
+        let opts = ServerOptions {
+            billing: BillingDefaults {
+                tax: TaxConfig {
+                    enabled: true,
+                    rate_bps: 2_000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (mut srv, dir) = start_test_server_opts("ar-tax", false, false, opts);
+        let tenant =
+            admin_create_tenant(&srv.url(), srv.admin_key(), "TaxCo", PlanTier::Growth, 0, 1)
+                .unwrap();
+        let client = make_client_from_tenant(&srv, &tenant, srv.public_key_hex(), None);
+        client.activate_seat("ar").unwrap();
+        client
+            .set_auto_recharge(&json!({
+                "enabled": true,
+                "threshold_micro_usd": 10_000_000,
+                "recharge_amount_micro_usd": 5_000_000,
+                "max_monthly_micro_usd": 20_000_000,
+                "payment_method_id": "pm_card_test_123"
+            }))
+            .unwrap();
+        let ar = client.trigger_auto_recharge(None).unwrap();
+        assert_eq!(ar["payment"]["total_micro"], 6_000_000);
+        assert_eq!(ar["payment"]["gateway_minor_units"], 600);
 
         srv.stop();
         let _ = fs::remove_dir_all(&dir);

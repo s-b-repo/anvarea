@@ -1859,6 +1859,7 @@ mod tests {
             lang_group: LangGroup::Rust,
             index_kind: crate::model::IndexKind::Word,
             index_key: "eval".to_string(),
+            extra_index_keys: Vec::new(),
             must_contain: "eval".to_string(),
             exclude_substrings: vec![],
             scope: crate::model::LineScope::CodeOnly,

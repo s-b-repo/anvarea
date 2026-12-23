@@ -5,7 +5,7 @@ use crate::enterprise::client::{
     admin_add_allowlist, admin_backup, admin_create_tenant, admin_delete_tenant, admin_get_ledger,
     admin_list_alerts, admin_list_allowlist, admin_list_tenants, admin_remove_allowlist,
     admin_resume_tenant, admin_rotate_signing_key, admin_suspend_tenant,
-    verify_scan_receipt_with_keys, ClientConfig, EnterpriseClient, PinnedKey,
+    verify_scan_receipt_with_keys, ClientConfig, CurrencyChoice, EnterpriseClient, PinnedKey,
     ScanCompletionPayload, SignedScanReceipt,
 };
 use crate::enterprise::pricing::{
@@ -220,6 +220,21 @@ struct ScanCancelRequest {
     permit_id: String,
 }
 
+/// Uses the browser's time zone rather than this host's, since the GUI may be opened remotely.
+fn browser_currency_choice(
+    currency: Option<String>,
+    time_zone: Option<String>,
+) -> Result<CurrencyChoice, String> {
+    let given = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    match (given(currency), given(time_zone)) {
+        (Some(code), _) => Currency::from_str(&code)
+            .map(CurrencyChoice::Explicit)
+            .ok_or_else(|| format!("Invalid currency: {code}")),
+        (None, Some(tz)) => Ok(CurrencyChoice::FromTimeZone(tz)),
+        (None, None) => Ok(CurrencyChoice::TenantDefault),
+    }
+}
+
 #[derive(Deserialize)]
 struct WalletCheckoutRequest {
     #[serde(default)]
@@ -228,6 +243,8 @@ struct WalletCheckoutRequest {
     amount_usd: Option<String>,
     #[serde(default)]
     currency: Option<String>,
+    #[serde(default)]
+    time_zone: Option<String>,
     #[serde(default)]
     success_url: Option<String>,
     #[serde(default)]
@@ -247,6 +264,8 @@ struct ScanCheckoutRequest {
     category_count: Option<usize>,
     #[serde(default)]
     currency: Option<String>,
+    #[serde(default)]
+    time_zone: Option<String>,
     #[serde(default)]
     success_url: Option<String>,
     #[serde(default)]
@@ -1721,13 +1740,9 @@ fn dispatch_api(
                     );
                 }
             };
-            let cur_raw = req.currency.as_deref().unwrap_or("USD");
-            let Some(currency) = Currency::from_str(cur_raw) else {
-                return write_json(
-                    stream,
-                    400,
-                    &json!({ "error": format!("Invalid currency: {cur_raw}") }),
-                );
+            let currency = match browser_currency_choice(req.currency, req.time_zone) {
+                Ok(c) => c,
+                Err(e) => return write_json(stream, 400, &json!({ "error": e })),
             };
             let succ = req
                 .success_url
@@ -1759,13 +1774,9 @@ fn dispatch_api(
                     &json!({ "error": format!("Invalid scan operation: {}", req.operation) }),
                 );
             };
-            let cur_raw = req.currency.as_deref().unwrap_or("USD");
-            let Some(currency) = Currency::from_str(cur_raw) else {
-                return write_json(
-                    stream,
-                    400,
-                    &json!({ "error": format!("Invalid currency: {cur_raw}") }),
-                );
+            let currency = match browser_currency_choice(req.currency, req.time_zone) {
+                Ok(c) => c,
+                Err(e) => return write_json(stream, 400, &json!({ "error": e })),
             };
             let succ = req
                 .success_url

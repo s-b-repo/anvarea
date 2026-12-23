@@ -13,6 +13,7 @@ use crate::enterprise::store::{
 pub use crate::enterprise::store::{
     LicenseRecord, SignedChallenge, SignedScanPermit, SignedScanReceipt,
 };
+use crate::enterprise::timezone::local_time_zone;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1117,6 +1118,39 @@ pub fn verify_offline_license_with_grace(
     Ok(ed25519_verify(&pk, &license_signing_bytes(license), &sig))
 }
 
+/// How a checkout decides which currency to charge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CurrencyChoice {
+    Explicit(Currency),
+    /// Let the server suggest one from an IANA time zone, falling back to the tenant's currency.
+    FromTimeZone(String),
+    TenantDefault,
+}
+
+impl CurrencyChoice {
+    /// The explicit currency if given, otherwise one based on this machine's time zone.
+    pub fn explicit_or_local(currency: Option<Currency>) -> Self {
+        match currency {
+            Some(c) => Self::Explicit(c),
+            None => local_time_zone().map_or(Self::TenantDefault, Self::FromTimeZone),
+        }
+    }
+
+    fn into_request_fields(self) -> (Option<&'static str>, Option<String>) {
+        match self {
+            Self::Explicit(c) => (Some(c.code()), None),
+            Self::FromTimeZone(tz) => (None, Some(tz)),
+            Self::TenantDefault => (None, None),
+        }
+    }
+}
+
+impl From<Currency> for CurrencyChoice {
+    fn from(currency: Currency) -> Self {
+        Self::Explicit(currency)
+    }
+}
+
 pub struct EnterpriseClient {
     config: ClientConfig,
     pinned_keys: Vec<PinnedKey>,
@@ -1520,17 +1554,20 @@ impl EnterpriseClient {
 
     // ---- Payment & Self-Service API Key methods ----
 
+    /// `amount_micro_usd` is the USD credit to buy.
     pub fn create_wallet_checkout(
         &self,
         amount_micro_usd: u64,
-        currency: Currency,
+        currency: impl Into<CurrencyChoice>,
         success_url: &str,
         cancel_url: &str,
         idempotency_key: Option<&str>,
     ) -> Result<Value, String> {
+        let (currency, time_zone) = currency.into().into_request_fields();
         let payload = json!({
             "amount_micro_usd": amount_micro_usd,
-            "currency": currency.code(),
+            "currency": currency,
+            "time_zone": time_zone,
             "success_url": success_url,
             "cancel_url": cancel_url,
         });
@@ -1550,17 +1587,19 @@ impl EnterpriseClient {
         max_files: usize,
         max_loc: usize,
         category_count: usize,
-        currency: Currency,
+        currency: impl Into<CurrencyChoice>,
         success_url: &str,
         cancel_url: &str,
         idempotency_key: Option<&str>,
     ) -> Result<Value, String> {
+        let (currency, time_zone) = currency.into().into_request_fields();
         let payload = json!({
             "operation": op.as_str(),
             "max_files": max_files,
             "max_loc": max_loc,
             "category_count": category_count,
-            "currency": currency.code(),
+            "currency": currency,
+            "time_zone": time_zone,
             "success_url": success_url,
             "cancel_url": cancel_url,
         });

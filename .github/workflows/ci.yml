@@ -30,12 +30,11 @@ jobs:
             artifact_name: anvarea-windows-msvc-x86_64-hardened
 
     steps:
-      # Pin action tags to verified 40-char commit SHAs before production release.
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
           targets: ${{ matrix.target }}
@@ -80,7 +79,7 @@ jobs:
           Get-Content "$binPath.sha256"
 
       - name: Upload hardened release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact_name }}
           if-no-files-found: error
@@ -93,12 +92,11 @@ jobs:
     name: Cross-Compile (x86_64-pc-windows-gnu)
     runs-on: ubuntu-latest
     steps:
-      # Pin action tags to verified 40-char commit SHAs before production release.
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust & MinGW-w64
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-gnu
 
@@ -117,7 +115,7 @@ jobs:
           cat "${BIN_PATH}.sha256"
 
       - name: Upload Windows GNU artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: anvarea-windows-gnu-x86_64-hardened
           if-no-files-found: error
@@ -130,12 +128,11 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-      # Pin action tags to verified 40-char commit SHAs before production release.
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install cargo-audit
         run: cargo install --locked cargo-audit

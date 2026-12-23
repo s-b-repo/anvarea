@@ -4,28 +4,30 @@ use anvarea::enterprise::{
     admin_export_audit_ndjson, admin_list_allowlist, admin_list_seats, admin_list_tenants,
     admin_record_dispute, admin_remove_allowlist, admin_renew_license, admin_restore,
     admin_resume_tenant, admin_revoke_seat, admin_rotate_admin_key, admin_rotate_signing_key,
-    admin_suspend_tenant, admin_update_plan, send_signed_webhook_raw,
+    admin_suspend_tenant, admin_update_plan, parse_fx_rate, send_signed_webhook_raw,
     serve_enterprise_with_options, validate_stripe_keys, verify_offline_license_with_grace,
-    Currency, PaymentMode, ProviderConfig, ServerOptions,
+    BillingDefaults, Currency, CurrencyChoice, PaymentMode, ProviderConfig, ServerOptions,
+    TaxConfig,
 };
 use anvarea::gui::{serve_gui_with_options, GuiOptionsExtended};
 use anvarea::mcp_reports::verify_report_integrity_with_signature;
 use anvarea::platform::{default_config_dir, harden_process_startup, write_file_atomic_secure};
 use anvarea::{
     admin_add_allowlist, admin_add_credits, admin_create_tenant, admin_get_ledger,
-    admin_list_alerts, admin_revoke_license, apply_baseline, build_baseline, build_rules_checked,
-    build_support_bundle, collect_telemetry, discover_files, ed25519_keypair_from_seed,
-    embed_watermark, enforce_anti_re, estimate_scan_quote, export_rules_ndjson, format_compact,
-    format_markdown, format_pretty, format_sarif, format_security_audit_markdown,
-    format_security_audit_pretty, format_security_audit_sarif, format_support_bundle_markdown,
-    generate_compliance_report, generate_diff_report, hex_decode, hex_encode, hmac_sha256,
-    open_rule_pack_v2, parse_usd_to_micro_usd, run_security_audit, sanitize_json_secrets,
-    seal_rule_pack_v2, sha256_hex, should_use_color, try_now_epoch_s, verify_scan_receipt,
-    AuditEngine, BaselineFile, BuildOptions, Category, CategoryStats, ClientConfig,
-    ComplianceFramework, EncryptedRulePack, EnterpriseClient, GuiOptions, LangGroup, LicenseRecord,
-    McpServer, OutputFormat, PlanTier, ReportFormat, ReportOptions, ScanCompletionPayload,
-    ScanConfig, ScanMeta, ScanOperation, ScanReport, SecretBytes, SecurityAuditReport,
-    ServerConfig, Severity, SignedScanReceipt, Tier, TierFilter, TriggeredRule,
+    admin_list_alerts, admin_revoke_license, apply_baseline, apply_security_baseline,
+    build_baseline, build_rules_checked, build_security_baseline, build_support_bundle,
+    cap_samples, collect_telemetry, discover_files, ed25519_keypair_from_seed, embed_watermark,
+    enforce_anti_re, estimate_scan_quote, export_rules_ndjson, format_compact, format_markdown,
+    format_pretty, format_sarif, format_security_audit_markdown, format_security_audit_pretty,
+    format_security_audit_sarif, format_support_bundle_markdown, generate_compliance_report,
+    generate_diff_report, hex_decode, hex_encode, hmac_sha256, open_rule_pack_v2,
+    parse_usd_to_micro_usd, run_security_audit, sanitize_json_secrets, seal_rule_pack_v2,
+    sha256_hex, should_use_color, try_now_epoch_s, verify_scan_receipt, AuditEngine, BaselineFile,
+    BuildOptions, Category, CategoryStats, ClientConfig, ComplianceFramework, EncryptedRulePack,
+    EnterpriseClient, GuiOptions, LangGroup, LicenseRecord, McpServer, OutputFormat, PlanTier,
+    ReportFormat, ReportOptions, ScanCompletionPayload, ScanConfig, ScanMeta, ScanOperation,
+    ScanReport, SecretBytes, SecurityAuditReport, ServerConfig, Severity, SignedScanReceipt, Tier,
+    TierFilter, TriggeredRule,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -178,6 +180,7 @@ COMMON OPTIONS:
   --exclude <PATTERN>           Exclude path/glob pattern (repeatable; also reads .anvareaignore)
   --custom-rules <FILE.ndjson>  Load additional user-defined NDJSON rules
   --max-samples <N>             Max file:line samples kept per rule (default: 5)
+  --jobs <N>                    Scan worker threads (default: 0 = auto, up to 8)
   --max-file-kb <N>             Skip files larger than N KB (default: 512)
   --cache-limit <N>             Bounded compiled Regex cache size (default: 1024)
   --top <N>                     Max core findings shown in pretty output (default: 25)
@@ -201,8 +204,13 @@ COMMON OPTIONS:
   --hsts                        Send Strict-Transport-Security header on `server`
   --structured-logs             Emit JSON request logs on `server`
   --payment-mode <test|live>    Payment mode on `server` (live requires ANVAREA_STRIPE_* env vars)
-  --currency <CODE>             Currency code (USD|EUR|GBP|CAD|AUD|JPY, default: USD)
-  --tax-bps <BPS>               Tax rate in basis points (0..=10000)
+  --currency <CODE>             On `payments`: currency to charge (default: based on your time zone when the
+                                server has a rate for it, else the tenant's currency);
+                                on `server`: currency for new tenants (default: USD)
+                                Codes: USD|EUR|GBP|CAD|AUD|JPY|ZAR|NZD|CHF|SEK|NOK|DKK|PLN|INR|SGD|HKD|BRL|MXN|KRW
+  --tax-bps <BPS>               Tax rate for new tenants on `server`, in basis points (0..=10000)
+  --fx-rate <CODE=RATE>         Units of CODE per 1 USD on `server`, e.g. EUR=0.92 (repeatable;
+                                required before that currency can be charged)
   --no-git                      Walk filesystem directly instead of using git ls-files
   --no-color                    Disable ANSI colors
   -h, --help                    Show this help
@@ -248,6 +256,7 @@ struct CliOpts {
     payment_mode: Option<PaymentMode>,
     currency: Option<Currency>,
     tax_bps: Option<u32>,
+    fx_rates: Vec<(Currency, u64)>,
     // Enterprise / admin / client options
     server_url: Option<String>,
     tenant_name: Option<String>,
@@ -495,6 +504,10 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, String> {
                 }
                 opts.scan_cfg.max_samples_per_rule = val;
             }
+            "--jobs" => {
+                opts.scan_cfg.threads =
+                    parse_usize_flag(require_arg(args, &mut i, "--jobs")?, "--jobs")?.min(256);
+            }
             "--max-file-kb" => {
                 let val =
                     parse_u64_flag(require_arg(args, &mut i, "--max-file-kb")?, "--max-file-kb")?;
@@ -580,7 +593,10 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, String> {
             "--currency" => {
                 let raw = require_arg(args, &mut i, "--currency")?;
                 opts.currency = Some(Currency::from_str(raw).ok_or_else(|| {
-                    format!("Unsupported --currency '{raw}' (use USD|EUR|GBP|CAD|AUD|JPY)")
+                    format!(
+                        "Unsupported --currency '{raw}' (use one of {})",
+                        Currency::code_list()
+                    )
                 })?);
             }
             "--tax-bps" => {
@@ -592,6 +608,10 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, String> {
                     return Err("--tax-bps must be between 0 and 10000".to_string());
                 }
                 opts.tax_bps = Some(bps);
+            }
+            "--fx-rate" => {
+                opts.fx_rates
+                    .push(parse_fx_rate(require_arg(args, &mut i, "--fx-rate")?)?);
             }
             "--bind" => opts.bind_addr = require_arg(args, &mut i, "--bind")?.to_string(),
             "--data-dir" => {
@@ -1278,65 +1298,18 @@ fn save_baseline_file(path: &Path, baseline: &BaselineFile) -> Result<(), String
         .map_err(|e| format!("failed to write baseline {}: {e}", path.display()))
 }
 
-fn apply_baseline_to_security_audit(
-    audit: &mut SecurityAuditReport,
-    baseline: &BaselineFile,
-) -> usize {
-    if baseline.entries.is_empty() {
-        return 0;
+/// Baselines must see every match, not just the samples kept for display.
+fn scan_config_for_baseline(opts: &CliOpts) -> anvarea::ScanConfig {
+    let mut cfg = opts.scan_cfg.clone();
+    if opts.baseline_path.is_some() || opts.write_baseline_path.is_some() {
+        cfg.max_samples_per_rule = usize::MAX;
     }
-    let known: rustc_hash::FxHashSet<(String, String, String)> = baseline
-        .entries
-        .iter()
-        .map(|e| {
-            (
-                e.rule_id.to_ascii_uppercase(),
-                anvarea::lang::normalize_rel_path(&e.file),
-                e.snippet_sha256.to_ascii_lowercase(),
-            )
-        })
-        .collect();
-    let mut removed_total = 0usize;
-    for rule in &mut audit.code_findings {
-        let rid = rule.id.to_ascii_uppercase();
-        let before = rule.samples.len();
-        rule.samples.retain(|sample| {
-            let key = (
-                rid.clone(),
-                anvarea::lang::normalize_rel_path(&sample.file),
-                anvarea::sample_fingerprint(&sample.snippet),
-            );
-            !known.contains(&key)
-        });
-        let removed = before.saturating_sub(rule.samples.len());
-        if removed > 0 {
-            removed_total += removed;
-            rule.count = rule.count.saturating_sub(removed);
-        }
-    }
-    if removed_total > 0 {
-        audit.code_findings.retain(|r| r.count > 0);
-        for v in audit.severity_summary.values_mut() {
-            *v = 0;
-        }
-        for pf in &audit.posture_findings {
-            *audit
-                .severity_summary
-                .entry(pf.severity.as_str().to_string())
-                .or_insert(0) += 1;
-        }
-        for r in audit
-            .code_findings
-            .iter()
-            .chain(audit.security_suppressions.iter())
-        {
-            *audit
-                .severity_summary
-                .entry(r.severity.as_str().to_string())
-                .or_insert(0) += r.count;
-        }
-    }
-    removed_total
+    cfg
+}
+
+fn cap_audit_samples(audit: &mut SecurityAuditReport, max: usize) {
+    cap_samples(&mut audit.code_findings, max);
+    cap_samples(&mut audit.security_suppressions, max);
 }
 
 fn handle_report(positional: &[String], opts: &CliOpts, rules: Vec<anvarea::Rule>) -> ExitCode {
@@ -1392,7 +1365,7 @@ fn handle_report(positional: &[String], opts: &CliOpts, rules: Vec<anvarea::Rule
 
     let t0 = Instant::now();
     let engine = AuditEngine::new(rules);
-    let mut audit = run_security_audit(&engine, &target, &opts.scan_cfg);
+    let mut audit = run_security_audit(&engine, &target, &scan_config_for_baseline(opts));
     let duration_ms = t0.elapsed().as_millis() as u64;
 
     if let Some(ref bpath) = opts.baseline_path {
@@ -1400,8 +1373,10 @@ fn handle_report(positional: &[String], opts: &CliOpts, rules: Vec<anvarea::Rule
             Ok(b) => b,
             Err(e) => return print_err(&e),
         };
-        let _removed = apply_baseline_to_security_audit(&mut audit, &baseline);
+        apply_security_baseline(&mut audit, &baseline);
     }
+
+    cap_audit_samples(&mut audit, opts.scan_cfg.max_samples_per_rule);
 
     let rep_opts = ReportOptions {
         framework,
@@ -1523,33 +1498,20 @@ fn handle_security_audit(
     };
 
     let engine = AuditEngine::new(rules);
-    let mut report = run_security_audit(&engine, &target, &opts.scan_cfg);
+    let mut report = run_security_audit(&engine, &target, &scan_config_for_baseline(opts));
     if let Some(ref bpath) = opts.baseline_path {
         let baseline = match load_baseline_file(bpath) {
             Ok(b) => b,
             Err(e) => return print_err(&e),
         };
-        let _removed = apply_baseline_to_security_audit(&mut report, &baseline);
+        apply_security_baseline(&mut report, &baseline);
     }
     if let Some(ref wb) = opts.write_baseline_path {
-        let mut entries = Vec::new();
-        for rule in &report.code_findings {
-            for sample in &rule.samples {
-                entries.push(anvarea::BaselineEntry {
-                    rule_id: rule.id.to_ascii_uppercase(),
-                    file: anvarea::lang::normalize_rel_path(&sample.file),
-                    snippet_sha256: anvarea::sample_fingerprint(&sample.snippet),
-                });
-            }
-        }
-        let bf = BaselineFile {
-            version: 1,
-            entries,
-        };
-        if let Err(e) = save_baseline_file(wb, &bf) {
+        if let Err(e) = save_baseline_file(wb, &build_security_baseline(&report)) {
             return print_err(&e);
         }
     }
+    cap_audit_samples(&mut report, opts.scan_cfg.max_samples_per_rule);
 
     let color = should_use_color(opts.no_color);
     let wm_fmt = match format {
@@ -1688,13 +1650,13 @@ fn handle_scan(
     };
 
     let engine = AuditEngine::new(rules);
-    let mut report = engine.scan_directory(&target, &opts.scan_cfg);
+    let mut report = engine.scan_directory(&target, &scan_config_for_baseline(opts));
     if let Some(ref bpath) = opts.baseline_path {
         let baseline = match load_baseline_file(bpath) {
             Ok(b) => b,
             Err(e) => return print_err(&e),
         };
-        let _removed = apply_baseline(&mut report, &baseline);
+        apply_baseline(&mut report, &baseline);
     }
     if let Some(ref wb) = opts.write_baseline_path {
         let baseline = build_baseline(&report);
@@ -1702,6 +1664,10 @@ fn handle_scan(
             return print_err(&e);
         }
     }
+    cap_samples(
+        &mut report.triggered_rules,
+        opts.scan_cfg.max_samples_per_rule,
+    );
 
     let color = should_use_color(opts.no_color);
     let wm_fmt = match format {
@@ -1856,12 +1822,15 @@ fn handle_server(opts: &CliOpts) -> ExitCode {
         None
     };
 
-    if let Some(cur) = opts.currency {
-        eprintln!("Configured default CLI currency hint: {}", cur.code());
-    }
-    if let Some(bps) = opts.tax_bps {
-        eprintln!("Configured default CLI tax rate hint: {bps} bps");
-    }
+    let billing = BillingDefaults {
+        currency: opts.currency.unwrap_or_default(),
+        tax: TaxConfig {
+            enabled: opts.tax_bps.is_some_and(|bps| bps > 0),
+            rate_bps: u64::from(opts.tax_bps.unwrap_or(0)),
+            ..Default::default()
+        },
+        fx_rates: opts.fx_rates.clone(),
+    };
 
     let shutdown_signal = install_shutdown_handler();
     let cfg = ServerConfig {
@@ -1880,6 +1849,7 @@ fn handle_server(opts: &CliOpts) -> ExitCode {
         webhook_secret_override,
         shutdown_signal: Some(shutdown_signal),
         structured_logs: opts.structured_logs,
+        billing,
     };
     if let Err(err) = serve_enterprise_with_options(cfg, srv_opts) {
         eprintln!("Enterprise server failed: {err}");
@@ -3030,7 +3000,7 @@ fn handle_seats(positional: &[String], opts: &CliOpts) -> ExitCode {
 
 fn handle_payments(positional: &[String], opts: &CliOpts) -> ExitCode {
     let action = positional.get(1).map(String::as_str).unwrap_or("history");
-    let currency = opts.currency.unwrap_or(Currency::Usd);
+    let currency = CurrencyChoice::explicit_or_local(opts.currency);
     let default_success = "https://example.com/anvarea/success";
     let default_cancel = "https://example.com/anvarea/cancel";
 
@@ -3394,6 +3364,8 @@ mod tests {
             "EUR",
             "--tax-bps",
             "2000",
+            "--fx-rate",
+            "EUR=0.92",
         ]))
         .expect("parse server");
         match srv {
@@ -3406,6 +3378,7 @@ mod tests {
                 assert_eq!(opts.payment_mode, Some(PaymentMode::Test));
                 assert_eq!(opts.currency, Some(Currency::Eur));
                 assert_eq!(opts.tax_bps, Some(2000));
+                assert_eq!(opts.fx_rates, vec![(Currency::Eur, 920_000)]);
             }
             _ => panic!("expected Run"),
         }

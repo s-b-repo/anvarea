@@ -175,7 +175,58 @@ pub struct PaymentRecord {
     pub settled_at: Option<u64>,
 }
 
+fn mul_div_floor(a: u64, b: u64, denom: u64) -> u64 {
+    if denom == 0 {
+        return 0;
+    }
+    u64::try_from(a as u128 * b as u128 / denom as u128).unwrap_or(u64::MAX)
+}
+
 impl PaymentRecord {
+    /// USD value of what was bought, excluding tax: the wallet credit granted or the scan quote.
+    fn usd_value_micro(&self) -> u64 {
+        match self.purpose {
+            PaymentPurpose::WalletTopUp { credit_micro_usd }
+            | PaymentPurpose::AutoRecharge { credit_micro_usd } => credit_micro_usd,
+            PaymentPurpose::DirectScanCheckout {
+                quote_micro_usd, ..
+            } => quote_micro_usd,
+            PaymentPurpose::SubscriptionRenewal { .. } => self.subtotal_micro,
+        }
+    }
+
+    /// Micro-USD value to reverse when `amount_micro` (payment currency, tax included) is refunded
+    /// on top of earlier refunds. Computed cumulatively, so partial refunds always add up to
+    /// exactly the original value.
+    pub fn refund_value_micro_usd(&self, amount_micro: u64) -> u64 {
+        let value = self.usd_value_micro();
+        let share =
+            |refunded: u64| mul_div_floor(value, refunded.min(self.total_micro), self.total_micro);
+        share(self.refunded_micro.saturating_add(amount_micro)) - share(self.refunded_micro)
+    }
+
+    /// Gateway minor units to return for `amount_micro`, which must already be reserved in
+    /// `pending_refund_micro`. Scales what was actually charged (which may have been raised to the
+    /// processor minimum), so refunds never exceed the charge and a full refund returns all of it.
+    pub fn refund_gateway_units(&self, amount_micro: u64) -> Result<u64, String> {
+        let prior = self
+            .refunded_micro
+            .saturating_add(self.pending_refund_micro.saturating_sub(amount_micro));
+        let share = |refunded: u64| {
+            mul_div_floor(
+                self.gateway_minor_units,
+                refunded.min(self.total_micro),
+                self.total_micro,
+            )
+        };
+        match share(prior.saturating_add(amount_micro)) - share(prior) {
+            0 => {
+                Err("refund amount is below the smallest unit of the payment currency".to_string())
+            }
+            units => Ok(units),
+        }
+    }
+
     pub fn transition(
         &mut self,
         next: PaymentStatus,

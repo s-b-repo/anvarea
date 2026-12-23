@@ -5,6 +5,7 @@ pub mod quality;
 pub mod security;
 pub mod suppressions;
 pub mod swallowing;
+pub(crate) mod targeted;
 pub mod text_i18n;
 
 use crate::model::{
@@ -79,6 +80,7 @@ impl<'a> RuleSpec<'a> {
             lang_group: self.lang_group,
             index_kind: self.index_kind,
             index_key: self.index_key.to_ascii_lowercase(),
+            extra_index_keys: Vec::new(),
             must_contain: self.must_contain.to_ascii_lowercase(),
             exclude_substrings: self
                 .exclude_substrings
@@ -136,6 +138,9 @@ pub fn load_custom_rules_ndjson(path: &Path) -> io::Result<Vec<Rule>> {
             )
         })?;
         rule.index_key = rule.index_key.to_ascii_lowercase();
+        for key in &mut rule.extra_index_keys {
+            key.make_ascii_lowercase();
+        }
         rule.must_contain = rule.must_contain.to_ascii_lowercase();
         rule.exclude_substrings = rule
             .exclude_substrings
@@ -213,7 +218,12 @@ fn build_rules_builtin(options: &BuildOptions) -> BuiltRules {
         let expanded = match options.tier {
             TierFilter::Core => Vec::new(),
             TierFilter::Expanded | TierFilter::All => {
-                let exp = pack.expanded_rules(&core);
+                let mut exp = pack.expanded_rules(&core);
+                if cat != Category::SecuritySecrets {
+                    let targeted = targeted::targeted_rules(cat);
+                    exp.truncate(EXPANDED_PER_CATEGORY - targeted.len());
+                    exp.extend(targeted);
+                }
                 assert_eq!(
                     exp.len(),
                     EXPANDED_PER_CATEGORY,
@@ -248,6 +258,8 @@ fn build_rules_builtin(options: &BuildOptions) -> BuiltRules {
         }
         counts.insert(cat.as_str().to_string(), c_count);
     }
+
+    targeted::apply_extra_keys(&mut rules);
 
     BuiltRules {
         rules,

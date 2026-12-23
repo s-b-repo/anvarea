@@ -409,6 +409,9 @@ pub struct Rule {
     pub lang_group: LangGroup,
     pub index_kind: IndexKind,
     pub index_key: String,
+    /// Further tokens that make this rule a candidate, for patterns with alternatives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_index_keys: Vec<String>,
     pub must_contain: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_substrings: Vec<String>,
@@ -497,6 +500,8 @@ pub struct ScanConfig {
     pub min_severity: Severity,
     pub lang_filter: Vec<LangGroup>,
     pub exclude_patterns: Vec<String>,
+    /// Worker threads for directory scans; 0 selects automatically.
+    pub threads: usize,
 }
 
 impl Default for ScanConfig {
@@ -510,6 +515,7 @@ impl Default for ScanConfig {
             min_severity: Severity::Info,
             lang_filter: Vec::new(),
             exclude_patterns: Vec::new(),
+            threads: 0,
         }
     }
 }

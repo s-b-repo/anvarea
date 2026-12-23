@@ -455,7 +455,7 @@ fn process_payment(path: &str) {
           <div class="toolbar">
             <label class="field" style="flex:1">Amount (USD)<input id="pay-topup-usd" type="text" value="25.00" /></label>
             <label class="field">Currency
-              <select id="pay-currency"><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="CAD">CAD</option><option value="AUD">AUD</option><option value="JPY">JPY</option></select>
+              <select id="pay-currency"><option value="">Auto (time zone)</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="CAD">CAD</option><option value="AUD">AUD</option><option value="JPY">JPY</option><option value="ZAR">ZAR</option><option value="NZD">NZD</option><option value="CHF">CHF</option><option value="SEK">SEK</option><option value="NOK">NOK</option><option value="DKK">DKK</option><option value="PLN">PLN</option><option value="INR">INR</option><option value="SGD">SGD</option><option value="HKD">HKD</option><option value="BRL">BRL</option><option value="MXN">MXN</option><option value="KRW">KRW</option></select>
             </label>
             <button class="btn" id="btn-pay-topup" style="align-self:end">Create Checkout</button>
           </div>
@@ -1417,15 +1417,18 @@ fn process_payment(path: &str) {
   $('btn-ent-refresh').addEventListener('click', () => { loadPricing(); loadEnterpriseAccount(); });
   $('btn-ent-inv-dl').addEventListener('click', () => { if (lastInvoice) downloadBlob(JSON.stringify(lastInvoice, null, 2), 'anvarea-invoice.json', 'application/json'); });
 
+  const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  if (browserTimeZone) $('pay-currency').options[0].textContent = 'Auto (' + browserTimeZone + ')';
+  const currencyFields = () => ({ currency: $('pay-currency').value, time_zone: browserTimeZone });
   $('btn-pay-topup').addEventListener('click', async () => {
     try {
-      const data = await fetchJson('/api/enterprise/payments/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount_usd: $('pay-topup-usd').value.trim(), currency: $('pay-currency').value }) });
+      const data = await fetchJson('/api/enterprise/payments/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount_usd: $('pay-topup-usd').value.trim(), ...currencyFields() }) });
       $('pay-topup-out').textContent = 'Checkout created: ' + JSON.stringify(data.checkout || data);
     } catch (err) { $('pay-topup-out').textContent = 'Error: ' + err.message; }
   });
   $('btn-pay-scan-co').addEventListener('click', async () => {
     try {
-      const data = await fetchJson('/api/enterprise/payments/scan-checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation: $('pay-scan-op').value, max_files: parseInt($('pay-scan-files').value || '200', 10), max_loc: parseInt($('pay-scan-loc').value || '20000', 10), currency: $('pay-currency').value }) });
+      const data = await fetchJson('/api/enterprise/payments/scan-checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation: $('pay-scan-op').value, max_files: parseInt($('pay-scan-files').value || '200', 10), max_loc: parseInt($('pay-scan-loc').value || '20000', 10), ...currencyFields() }) });
       $('pay-scan-out').textContent = 'Scan checkout: ' + JSON.stringify(data.checkout || data);
     } catch (err) { $('pay-scan-out').textContent = 'Error: ' + err.message; }
   });

@@ -1,4 +1,4 @@
-use crate::engine::AuditEngine;
+use crate::engine::{baseline_entries, AuditEngine, BaselineEntry, BaselineFile, BaselineIndex};
 use crate::lang::discover_files;
 use crate::model::{Category, ScanConfig, Severity, TriggeredRule};
 use serde::{Deserialize, Serialize};
@@ -418,6 +418,85 @@ pub fn run_security_audit(
         .cloned()
         .collect();
 
+    assemble_report(AuditParts {
+        target: root.display().to_string(),
+        elapsed_ms: start.elapsed().as_millis(),
+        scanned_files: full_report.meta.scanned_files,
+        peak_rss_mb: full_report.meta.peak_rss_mb,
+        posture_findings,
+        code_findings,
+        security_suppressions,
+    })
+}
+
+fn posture_fingerprint_text(pf: &SecurityPostureFinding) -> String {
+    format!("{}\n{}", pf.title, pf.evidence)
+}
+
+/// Baseline covering code findings, security suppressions, and posture findings.
+pub fn build_security_baseline(report: &SecurityAuditReport) -> BaselineFile {
+    let entries = baseline_entries(&report.code_findings)
+        .chain(baseline_entries(&report.security_suppressions))
+        .chain(
+            report
+                .posture_findings
+                .iter()
+                .map(|pf| BaselineEntry::new(&pf.id, &pf.file, &posture_fingerprint_text(pf))),
+        )
+        .collect();
+    BaselineFile {
+        version: 1,
+        entries,
+    }
+}
+
+/// Removes baselined findings and recomputes the score and every breakdown from what remains.
+/// Returns the number of suppressed findings.
+pub fn apply_security_baseline(report: &mut SecurityAuditReport, baseline: &BaselineFile) -> usize {
+    let index = BaselineIndex::new(baseline);
+    let posture_before = report.posture_findings.len();
+    report
+        .posture_findings
+        .retain(|pf| !index.contains(&pf.id, &pf.file, &posture_fingerprint_text(pf)));
+    let removed = posture_before - report.posture_findings.len()
+        + index.suppress(&mut report.code_findings)
+        + index.suppress(&mut report.security_suppressions);
+    if removed > 0 {
+        *report = assemble_report(AuditParts {
+            target: std::mem::take(&mut report.target),
+            elapsed_ms: report.elapsed_ms,
+            scanned_files: report.scanned_files,
+            peak_rss_mb: report.peak_rss_mb,
+            posture_findings: std::mem::take(&mut report.posture_findings),
+            code_findings: std::mem::take(&mut report.code_findings),
+            security_suppressions: std::mem::take(&mut report.security_suppressions),
+        });
+    }
+    removed
+}
+
+struct AuditParts {
+    target: String,
+    elapsed_ms: u128,
+    scanned_files: usize,
+    peak_rss_mb: Option<usize>,
+    posture_findings: Vec<SecurityPostureFinding>,
+    code_findings: Vec<TriggeredRule>,
+    security_suppressions: Vec<TriggeredRule>,
+}
+
+/// Derives severity, OWASP and CWE breakdowns plus the score from a set of findings.
+fn assemble_report(parts: AuditParts) -> SecurityAuditReport {
+    let AuditParts {
+        target,
+        elapsed_ms,
+        scanned_files,
+        peak_rss_mb,
+        posture_findings,
+        code_findings,
+        security_suppressions,
+    } = parts;
+
     let mut severity_summary: BTreeMap<String, usize> = BTreeMap::new();
     for s in [
         Severity::Critical,
@@ -496,13 +575,13 @@ pub fn run_security_audit(
         build_recommendations(&posture_findings, &cwe_breakdown, &security_suppressions);
 
     SecurityAuditReport {
-        target: root.display().to_string(),
+        target,
         score,
         grade,
         risk_level,
-        elapsed_ms: start.elapsed().as_millis(),
-        scanned_files: full_report.meta.scanned_files,
-        peak_rss_mb: full_report.meta.peak_rss_mb,
+        elapsed_ms,
+        scanned_files,
+        peak_rss_mb,
         severity_summary,
         owasp_breakdown,
         cwe_breakdown,
@@ -2573,11 +2652,11 @@ mod tests {
             custom_rules_path: None,
         });
         let engine = AuditEngine::new(built.rules);
-        let report = run_security_audit(
-            &engine,
-            Path::new(env!("CARGO_MANIFEST_DIR")),
-            &ScanConfig::default(),
+        // Read at run time: env!() bakes in the path, which goes stale if the checkout is moved.
+        let manifest_dir = std::path::PathBuf::from(
+            std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| ".".into()),
         );
+        let report = run_security_audit(&engine, &manifest_dir, &ScanConfig::default());
         assert!(report.scanned_files > 0);
         assert!(report.score <= 100);
     }
